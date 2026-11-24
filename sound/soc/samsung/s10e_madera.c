@@ -170,6 +170,8 @@ SND_SOC_DAILINK_DEFS(speaker,
 /*
  * The call itself, digitally (exynos9820-abox.c): the downlink as the CP
  * sends it, and an uplink that can replace the mics. hw:0,2 and hw:0,3.
+ * Then for a sound server: both sides to record (hw:0,4), a voice into the
+ * call (hw:0,5) and what this phone plays in a call (hw:0,6).
  */
 SND_SOC_DAILINK_DEFS(call_dl,
 	DAILINK_COMP_ARRAY(COMP_CPU("abox-call-dl")),
@@ -178,6 +180,21 @@ SND_SOC_DAILINK_DEFS(call_dl,
 
 SND_SOC_DAILINK_DEFS(call_ul,
 	DAILINK_COMP_ARRAY(COMP_CPU("abox-call-ul")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
+SND_SOC_DAILINK_DEFS(call_rec,
+	DAILINK_COMP_ARRAY(COMP_CPU("abox-call-rec")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
+SND_SOC_DAILINK_DEFS(call_voice,
+	DAILINK_COMP_ARRAY(COMP_CPU("abox-call-voice")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
+SND_SOC_DAILINK_DEFS(call_local,
+	DAILINK_COMP_ARRAY(COMP_CPU("abox-call-local")),
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
@@ -216,6 +233,27 @@ static struct snd_soc_dai_link s10e_dai_links[] = {
 		.ignore_suspend = 1,
 		SND_SOC_DAILINK_REG(call_ul),
 	},
+	{
+		.name = "Call Record",
+		.stream_name = "Call Record",
+		.capture_only = 1,
+		.ignore_suspend = 1,
+		SND_SOC_DAILINK_REG(call_rec),
+	},
+	{
+		.name = "Call Voice",
+		.stream_name = "Call Voice",
+		.playback_only = 1,
+		.ignore_suspend = 1,
+		SND_SOC_DAILINK_REG(call_voice),
+	},
+	{
+		.name = "Call Local",
+		.stream_name = "Call Local",
+		.playback_only = 1,
+		.ignore_suspend = 1,
+		SND_SOC_DAILINK_REG(call_local),
+	},
 };
 
 static struct snd_soc_card s10e_card = {
@@ -239,8 +277,6 @@ static int s10e_madera_probe(struct platform_device *pdev)
 	struct device_node *codec, *cpu;
 	struct snd_soc_dai_link *aif1 = &s10e_dai_links[0];
 	struct snd_soc_dai_link *spk = &s10e_dai_links[1];
-	struct snd_soc_dai_link *call_dl = &s10e_dai_links[2];
-	struct snd_soc_dai_link *call_ul = &s10e_dai_links[3];
 
 	codec = of_parse_phandle(dev->of_node, "samsung,audio-codec", 0);
 	if (!codec)
@@ -256,10 +292,11 @@ static int s10e_madera_probe(struct platform_device *pdev)
 	aif1->platforms->of_node = cpu;
 	spk->cpus->of_node = cpu;
 	spk->platforms->of_node = cpu;
-	call_dl->cpus->of_node = cpu;
-	call_dl->platforms->of_node = cpu;
-	call_ul->cpus->of_node = cpu;
-	call_ul->platforms->of_node = cpu;
+	/* the call's own PCMs, all on ABOX */
+	for (int i = 2; i < ARRAY_SIZE(s10e_dai_links); i++) {
+		s10e_dai_links[i].cpus->of_node = cpu;
+		s10e_dai_links[i].platforms->of_node = cpu;
+	}
 	for (int i = 0; i < spk->num_codecs; i++) {
 		spk->codecs[i].of_node = of_parse_phandle(dev->of_node,
 							  "samsung,speaker-amps",
