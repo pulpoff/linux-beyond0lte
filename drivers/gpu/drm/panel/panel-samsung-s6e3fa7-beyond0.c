@@ -80,18 +80,11 @@ struct beyond0_panel {
 	int clock_utcoff;	/* local time minus UTC, s */
 	time64_t clock_synced;	/* boottime of the last SET_TIME */
 	struct work_struct resync;
-	struct delayed_work hands_work;	/* the hands into side RAM ahead of the AOD */
-	unsigned int hands_tries;
 	u8 snap[SNAP_BYTES];	/* the bootloader's brightness registers, read at probe */
 	bool snap_ok;
 	struct notifier_block pm_nb;
 	u8 *side_buf;
 };
-
-static unsigned int hands_early = 30;
-module_param(hands_early, uint, 0644);
-MODULE_PARM_DESC(hands_early, "s after probe (and after the panel wakes) the AOD hands go into side RAM in normal mode, "
-		 "between pictures, instead of at the first AOD's clock start (0: at the clock start)");
 
 static bool recover_swreset = true;
 module_param(recover_swreset, bool, 0644);
@@ -439,8 +432,6 @@ static void beyond0_init_seq(struct beyond0_panel *bp, struct mipi_dsi_multi_con
 	beyond0_set_aor(ctx, backlight_get_brightness(bp->bl));
 }
 
-static void beyond0_hands_later(struct beyond0_panel *bp);
-
 /* at probe, between the bootloader's frames: each register read twice, kept only if both reads agree */
 static void beyond0_snapshot(struct beyond0_panel *bp)
 {
@@ -564,10 +555,8 @@ static int beyond0_prepare(struct drm_panel *panel)
 		return 0;
 
 	beyond0_init_seq(bp, &ctx);
-	if (!ctx.accum_err) {
+	if (!ctx.accum_err)
 		bp->asleep = false;
-		beyond0_hands_later(bp);
-	}
 	return ctx.accum_err;
 }
 
@@ -795,87 +784,6 @@ static ssize_t self_clock_show(struct device *dev, struct device_attribute *attr
 			  bp->clock_24h ? 24 : 12);
 }
 
-/* the hands image, outside lpm_lock: request_firmware can take a while */
-static int beyond0_load_hands(struct beyond0_panel *bp)
-{
-	struct device *dev = &bp->dsi->dev;
-	const struct firmware *fw;
-	int ret;
-
-	scoped_guard(mutex, &bp->lpm_lock)
-		if (bp->hands)
-			return 0;
-	ret = request_firmware(&fw, HANDS_FW, dev);
-	if (ret)
-		return ret;
-	if (fw->size != HANDS_SIZE) {
-		dev_err(dev, "%s: %zu bytes, not %u\n", HANDS_FW, fw->size, HANDS_SIZE);
-		release_firmware(fw);
-		return -EINVAL;
-	}
-	guard(mutex)(&bp->lpm_lock);
-	if (bp->hands)
-		release_firmware(fw);
-	else
-		bp->hands = fw;
-	return 0;
-}
-
-#define HANDS_IDLE_MS		2000
-#define HANDS_RETRY_S		10
-#define HANDS_TRIES		30
-
-/*
- * The hands into side RAM in normal mode, with nothing on the link for 2 s, so that the AOD only starts its clock. On
- * 2026-11-27 and 11-28 the trouble came with the first AOD of a boot, whose clock start uploaded the hands: a stall
- * with the FIFO stuck right behind it (01:25), and a panel that stayed colour-inverted. Stock uploads side RAM after a
- * power-on too, with the clock long stopped, not on entering the AOD. Tried every 10 s for 5 min; after that the clock
- * start uploads them, as before.
- */
-static void beyond0_hands_work(struct work_struct *work)
-{
-	struct beyond0_panel *bp = container_of(to_delayed_work(work), struct beyond0_panel, hands_work);
-	struct mipi_dsi_multi_context ctx = { .dsi = bp->dsi };
-	bool again = false;
-	int ret;
-
-	ret = beyond0_load_hands(bp);
-	if (ret) {
-		dev_warn(&bp->dsi->dev, "hands: %s not loaded (%d); they go with the clock start\n", HANDS_FW, ret);
-		return;
-	}
-	scoped_guard(mutex, &bp->lpm_lock) {
-		if (bp->hands_loaded || bp->asleep || !READ_ONCE(hands_early))
-			return;
-		if (bp->lpm || exynos9820_decon_link_dirty(bp->dsi->host, false) ||
-		    !exynos9820_decon_idle(bp->dsi->host, HANDS_IDLE_MS)) {
-			again = ++bp->hands_tries < HANDS_TRIES;
-			if (!again)
-				dev_info(&bp->dsi->dev, "hands: no quiet moment in normal mode; they go with the clock start\n");
-		} else {
-			beyond0_side_ram(bp, &ctx, 0x01, bp->hands->data, HANDS_SIZE);
-			if (!ctx.accum_err)
-				bp->hands_loaded = true;
-			dev_info(&bp->dsi->dev, "hands: in side RAM ahead of the AOD (try %u): %d\n",
-				 bp->hands_tries + 1, ctx.accum_err);
-			beyond0_check(bp, "the hands upload in normal mode");
-		}
-	}
-	if (again)
-		queue_delayed_work(system_freezable_wq, &bp->hands_work, secs_to_jiffies(HANDS_RETRY_S));
-}
-
-/* (lpm_lock) after side RAM was lost in normal mode */
-static void beyond0_hands_later(struct beyond0_panel *bp)
-{
-	unsigned int s = READ_ONCE(hands_early);
-
-	if (!s || bp->hands_loaded)
-		return;
-	bp->hands_tries = 0;
-	mod_delayed_work(system_freezable_wq, &bp->hands_work, secs_to_jiffies(s));
-}
-
 static ssize_t self_clock_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t len)
 {
 	struct beyond0_panel *bp = dev_get_drvdata(dev);
@@ -908,9 +816,24 @@ static ssize_t self_clock_store(struct device *dev, struct device_attribute *att
 	if (ret < 3 || x >= 1080 || y >= 2280 || off < -14 * 3600 || off > 14 * 3600 || (fmt != 12 && fmt != 24))
 		return -EINVAL;
 
-	ret = beyond0_load_hands(bp);
-	if (ret)
-		return ret;
+	/* the image first, outside the lock: request_firmware can take a while */
+	if (!bp->hands) {
+		const struct firmware *fw;
+
+		ret = request_firmware(&fw, HANDS_FW, dev);
+		if (ret)
+			return ret;
+		if (fw->size != HANDS_SIZE) {
+			dev_err(dev, "%s: %zu bytes, not %u\n", HANDS_FW, fw->size, HANDS_SIZE);
+			release_firmware(fw);
+			return -EINVAL;
+		}
+		guard(mutex)(&bp->lpm_lock);
+		if (bp->hands)
+			release_firmware(fw);
+		else
+			bp->hands = fw;
+	}
 
 	guard(mutex)(&bp->lpm_lock);
 	if (bp->asleep || !bp->lpm)
@@ -1071,8 +994,6 @@ static int beyond0_recover(void *priv, unsigned int level)
 		beyond0_reinit(bp, &ctx);
 		if (nits && !ctx.accum_err)
 			beyond0_recover_lpm(bp, &ctx, nits, clock);
-		if (!bp->lpm)
-			beyond0_hands_later(bp);
 		beyond0_check(bp, "the init sequence again");
 		break;
 	}
@@ -1108,7 +1029,6 @@ static int beyond0_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return ret;
 	INIT_WORK(&bp->resync, beyond0_resync);
-	INIT_DELAYED_WORK(&bp->hands_work, beyond0_hands_work);
 	bp->pm_nb.notifier_call = beyond0_pm_notify;
 	mipi_dsi_set_drvdata(dsi, bp);
 
@@ -1145,8 +1065,6 @@ static int beyond0_probe(struct mipi_dsi_device *dsi)
 	}
 	__beyond0_check(bp, "probe", false);
 	beyond0_snapshot(bp);
-	scoped_guard(mutex, &bp->lpm_lock)
-		beyond0_hands_later(bp);
 	return 0;
 }
 
@@ -1157,7 +1075,6 @@ static void beyond0_remove(struct mipi_dsi_device *dsi)
 	exynos9820_decon_set_recover(dsi->host, NULL, NULL);
 	unregister_pm_notifier(&bp->pm_nb);
 	cancel_work_sync(&bp->resync);
-	cancel_delayed_work_sync(&bp->hands_work);
 	mipi_dsi_detach(dsi);
 	drm_panel_remove(&bp->panel);
 	release_firmware(bp->hands);

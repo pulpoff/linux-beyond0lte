@@ -1193,24 +1193,6 @@ EXPORT_SYMBOL_GPL(exynos9820_decon_hold_frames);
  * @host: the panel's DSI host
  * @nits: 0 for the normal mode, else the low power mode's level
  */
-/*
- * Whether nothing has gone to the panel for at least ms: the trigger masked, no hold, no frame since. For work the
- * panel driver would rather do between pictures than inside one, such as a side RAM upload.
- */
-bool exynos9820_decon_idle(struct mipi_dsi_host *host, unsigned int ms)
-{
-	struct decon_kms *dk = container_of(host, struct decon_kms, dsi_host);
-	unsigned long flags;
-	bool idle;
-
-	spin_lock_irqsave(&dk->trig_lock, flags);
-	idle = dk->trig_masked && !dk->trig_held && !dk->sleeping &&
-	       ktime_ms_delta(ktime_get(), dk->frame_at) >= ms;
-	spin_unlock_irqrestore(&dk->trig_lock, flags);
-	return idle;
-}
-EXPORT_SYMBOL_GPL(exynos9820_decon_idle);
-
 void exynos9820_decon_note_lpm(struct mipi_dsi_host *host, unsigned int nits)
 {
 	struct decon_kms *dk = container_of(host, struct decon_kms, dsi_host);
