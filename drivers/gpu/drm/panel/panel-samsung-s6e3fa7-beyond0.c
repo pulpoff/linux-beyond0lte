@@ -82,7 +82,6 @@ struct beyond0_panel {
 	struct work_struct resync;
 	struct delayed_work hands_work;	/* the hands into side RAM ahead of the AOD */
 	unsigned int hands_tries;
-	bool clock_pending;	/* a clock start waits for the hands upload (hands_work) */
 	u8 snap[SNAP_BYTES];	/* the bootloader's brightness registers, read at probe */
 	bool snap_ok;
 	struct notifier_block pm_nb;
@@ -617,7 +616,6 @@ static int beyond0_unprepare(struct drm_panel *panel)
 		exynos9820_decon_note_lpm(bp->dsi->host, 0);
 	}
 	bp->recover_restored = false;
-	bp->clock_pending = false;
 	/* stock reloads side RAM after every power-off; this panel keeps power, but SLEEP_IN may not keep it */
 	bp->hands_loaded = false;
 	/* exit-seq */
@@ -759,7 +757,6 @@ static ssize_t lpm_store(struct device *dev, struct device_attribute *attr, cons
 		beyond0_lpm_exit(&ctx);
 		beyond0_set_aor(&ctx, backlight_get_brightness(bp->bl));
 		WRITE_ONCE(bp->clock_on, false);
-		bp->clock_pending = false;
 		bp->recover_restored = false;
 	}
 	if (ctx.accum_err) {
@@ -827,34 +824,6 @@ static int beyond0_load_hands(struct beyond0_panel *bp)
 #define HANDS_IDLE_MS		2000
 #define HANDS_RETRY_S		10
 #define HANDS_TRIES		30
-#define HANDS_PENDING_TRIES	10		/* 1 s apart, for a clock start that waits */
-
-/* (lpm_lock) the init sequence before an upload over a dirty link, out of low power mode and back in at its level */
-static int beyond0_dirty_reinit(struct beyond0_panel *bp, struct mipi_dsi_multi_context *ctx)
-{
-	dev_warn(&bp->dsi->dev, "self clock: a packet got stuck since the last init sequence; that first\n");
-	beyond0_lpm_exit(ctx);
-	beyond0_reinit(bp, ctx);
-	beyond0_lpm_enter(ctx, beyond0_lpm_index(bp->lpm));
-	beyond0_check(bp, "the init sequence for a dirty link");
-	if (ctx->accum_err)
-		beyond0_close_keys(bp->dsi, "the init sequence for a dirty link", ctx->accum_err);
-	return ctx->accum_err;
-}
-
-/* (lpm_lock) the clock started at clock_x/y, side RAM holding the hands */
-static int beyond0_clock_start(struct beyond0_panel *bp, struct mipi_dsi_multi_context *ctx, const char *why)
-{
-	beyond0_clock_set(bp, ctx);
-	beyond0_self_move(bp, ctx, self_move);
-	beyond0_check(bp, why);
-	if (ctx->accum_err) {
-		beyond0_close_keys(bp->dsi, "the clock's start", ctx->accum_err);
-		return ctx->accum_err;
-	}
-	WRITE_ONCE(bp->clock_on, true);
-	return 0;
-}
 
 /*
  * The hands into side RAM in normal mode, with nothing on the link for 2 s, so that the AOD only starts its clock. On
@@ -867,61 +836,33 @@ static void beyond0_hands_work(struct work_struct *work)
 {
 	struct beyond0_panel *bp = container_of(to_delayed_work(work), struct beyond0_panel, hands_work);
 	struct mipi_dsi_multi_context ctx = { .dsi = bp->dsi };
-	unsigned int retry_s = HANDS_RETRY_S;
 	bool again = false;
 	int ret;
 
 	ret = beyond0_load_hands(bp);
+	if (ret) {
+		dev_warn(&bp->dsi->dev, "hands: %s not loaded (%d); they go with the clock start\n", HANDS_FW, ret);
+		return;
+	}
 	scoped_guard(mutex, &bp->lpm_lock) {
-		bool pending = bp->clock_pending && bp->lpm && !bp->asleep;
-		bool dirty, quiet, last;
-
-		if (ret || !bp->hands) {	/* !hands: a "reload" in between */
-			dev_warn(&bp->dsi->dev, "hands: %s not loaded (%d)\n", HANDS_FW, ret);
-			bp->clock_pending = false;
+		if (bp->hands_loaded || bp->asleep || !READ_ONCE(hands_early))
 			return;
-		}
-		if (!pending) {
-			bp->clock_pending = false;
-			if (bp->hands_loaded || bp->asleep || !READ_ONCE(hands_early))
-				return;
-		}
-		if (!bp->hands_loaded) {
-			dirty = exynos9820_decon_link_dirty(bp->dsi->host, false);
-			/* over a dirty link only for a waiting clock start, in low power mode, the init sequence first */
-			quiet = (pending || !dirty) && !bp->clock_on &&
-				exynos9820_decon_idle(bp->dsi->host, HANDS_IDLE_MS);
-			last = ++bp->hands_tries >= (pending ? HANDS_PENDING_TRIES : HANDS_TRIES);
-			if (!quiet && !(pending && last)) {
-				again = !last;
-				retry_s = pending ? 1 : HANDS_RETRY_S;
-				if (!again)
-					dev_info(&bp->dsi->dev, "hands: no quiet moment; they go with the clock start\n");
-				break;
-			}
-			/* a clock start does not wait longer than 10 s: then the upload goes as it used to */
-			if (dirty)
-				beyond0_dirty_reinit(bp, &ctx);
-			if (!ctx.accum_err)
-				beyond0_side_ram(bp, &ctx, 0x01, bp->hands->data, HANDS_SIZE);
+		if (bp->lpm || exynos9820_decon_link_dirty(bp->dsi->host, false) ||
+		    !exynos9820_decon_idle(bp->dsi->host, HANDS_IDLE_MS)) {
+			again = ++bp->hands_tries < HANDS_TRIES;
+			if (!again)
+				dev_info(&bp->dsi->dev, "hands: no quiet moment in normal mode; they go with the clock start\n");
+		} else {
+			beyond0_side_ram(bp, &ctx, 0x01, bp->hands->data, HANDS_SIZE);
 			if (!ctx.accum_err)
 				bp->hands_loaded = true;
-			dev_info(&bp->dsi->dev, "hands: in side RAM, in %s mode%s (try %u): %d\n",
-				 bp->lpm ? "low power" : "normal", quiet ? ", between pictures" : ", NOT between pictures",
-				 bp->hands_tries, ctx.accum_err);
-			if (!pending)
-				beyond0_check(bp, "the hands upload");
-		}
-		if (pending) {
-			bp->clock_pending = false;
-			if (!ctx.accum_err)
-				beyond0_clock_start(bp, &ctx, "the hands upload and the clock's start");
-			else
-				dev_warn(&bp->dsi->dev, "self clock: not started, the upload failed: %d\n", ctx.accum_err);
+			dev_info(&bp->dsi->dev, "hands: in side RAM ahead of the AOD (try %u): %d\n",
+				 bp->hands_tries + 1, ctx.accum_err);
+			beyond0_check(bp, "the hands upload in normal mode");
 		}
 	}
 	if (again)
-		queue_delayed_work(system_freezable_wq, &bp->hands_work, secs_to_jiffies(retry_s));
+		queue_delayed_work(system_freezable_wq, &bp->hands_work, secs_to_jiffies(HANDS_RETRY_S));
 }
 
 /* (lpm_lock) after side RAM was lost in normal mode */
@@ -945,7 +886,6 @@ static ssize_t self_clock_store(struct device *dev, struct device_attribute *att
 
 	if (sysfs_streq(buf, "off")) {
 		guard(mutex)(&bp->lpm_lock);
-		bp->clock_pending = false;
 		if (!bp->clock_on)
 			return len;
 		key2_on(&ctx);
@@ -981,26 +921,18 @@ static ssize_t self_clock_store(struct device *dev, struct device_attribute *att
 		beyond0_clock_set(bp, &ctx);
 		return ctx.accum_err ?: len;
 	}
-	bp->clock_x = x;
-	bp->clock_y = y;
 	uploaded = !bp->hands_loaded;
-	if (!bp->hands_loaded && READ_ONCE(hands_early)) {
-		/*
-		 * Not while the AOD comes in: the work uploads them once nothing has gone to the panel for 2 s, and
-		 * starts the clock then (the dirty link's init sequence first, if it is), at most 10 s later.
-		 */
-		if (!bp->clock_pending) {
-			bp->clock_pending = true;
-			bp->hands_tries = 0;
-			dev_info(&bp->dsi->dev, "self clock: its start waits for the hands upload, between pictures\n");
-		}
-		queue_delayed_work(system_freezable_wq, &bp->hands_work, msecs_to_jiffies(HANDS_IDLE_MS + 500));
-		return len;
-	}
 	if (!bp->hands_loaded && exynos9820_decon_link_dirty(bp->dsi->host, false)) {
-		ret = beyond0_dirty_reinit(bp, &ctx);
-		if (ret)
-			return ret;
+		/* out of low power mode, the init sequence, and back in at the same level, before the hands go */
+		dev_warn(&bp->dsi->dev, "self clock: a packet got stuck since the last init sequence; that first\n");
+		beyond0_lpm_exit(&ctx);
+		beyond0_reinit(bp, &ctx);
+		beyond0_lpm_enter(&ctx, beyond0_lpm_index(bp->lpm));
+		beyond0_check(bp, "the init sequence for a dirty link");
+		if (ctx.accum_err) {
+			beyond0_close_keys(bp->dsi, "the init sequence for a dirty link", ctx.accum_err);
+			return ctx.accum_err;
+		}
 	}
 	if (!bp->hands_loaded) {
 		beyond0_side_ram(bp, &ctx, 0x01, bp->hands->data, HANDS_SIZE);
@@ -1010,8 +942,17 @@ static ssize_t self_clock_store(struct device *dev, struct device_attribute *att
 		}
 		bp->hands_loaded = true;
 	}
-	ret = beyond0_clock_start(bp, &ctx, uploaded ? "the hands upload and the clock's start" : "the clock's start");
-	return ret ?: len;
+	bp->clock_x = x;
+	bp->clock_y = y;
+	beyond0_clock_set(bp, &ctx);
+	beyond0_self_move(bp, &ctx, self_move);
+	beyond0_check(bp, uploaded ? "the hands upload and the clock's start" : "the clock's start");
+	if (ctx.accum_err) {
+		beyond0_close_keys(bp->dsi, "the clock's start", ctx.accum_err);
+		return ctx.accum_err;
+	}
+	WRITE_ONCE(bp->clock_on, true);
+	return len;
 }
 static DEVICE_ATTR_RW(self_clock);
 
