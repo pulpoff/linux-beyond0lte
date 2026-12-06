@@ -1101,9 +1101,9 @@ static int decon_check_handover(struct decon_kms *dk)
 	size = readl(dk->decon + DECON_BLENDER_BG_IMAGE_SIZE_0);
 	dk->width = size & 0xffff;
 	dk->height = size >> 16;
+	/* only the panels of the S10 family: S10e 1080x2280, S10 and S10+ 1440x3040 */
 	if (readl(dk->idma + IDMA_IMG_SIZE) != size ||
-	    dk->width < 640 || dk->width > 4096 ||
-	    dk->height < 480 || dk->height > 4096 ||
+	    (size != ((2280 << 16) | 1080) && size != ((3040 << 16) | 1440)) ||
 	    FIELD_GET(IDMA_IMG_FORMAT, dk->boot_in_con) != IDMA_FMT_ARGB8888) {
 		dev_err(dev, "unexpected boot scanout (size 0x%08x, IN_CON 0x%08x)\n",
 			size, dk->boot_in_con);
