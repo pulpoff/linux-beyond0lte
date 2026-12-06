@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Galaxy S10 (beyond1lte, SM-G973F/N) device tree source
+ *
+ * The S10e's DT with what differs on the S10: the S10e is the same board
+ * (touch, PMIC rails, buttons, MAX77705, USB-C, Wi-Fi, modem, audio, sensor
+ * hub, NFC) with a smaller panel and battery. Changed here: model, the
+ * 1440x3040 S-Boot framebuffer, the battery, the S6E3HA9 panel instead of
+ * the S6E3FA7, the pins the S10 uses that the S10e leaves unconnected, and
+ * the cameras (off).
+ *
+ * Panel and board values from bmk-keyeast/linux-beyond1lte (s10/uboot/,
+ * checked there against the SM-G973N stock firmware); pin sleep states from
+ * stock's exynos9820-beyond1lte_eur_open_gpio_07.dtsi. Not booted on an S10.
+ */
+
+#include "exynos9820-beyond0lte.dts"
+
+/ {
+	model = "Samsung Galaxy S10 (SM-G973)";
+	compatible = "samsung,beyond1lte", "samsung,exynos9820";
+};
+
+&framebuffer0 {
+	reg = <0x0 0xca000000 (1440 * 3040 * 4)>;
+	width = <1440>;
+	height = <3040>;
+	stride = <(1440 * 4)>;
+};
+
+/* the dummy panel giving simple-framebuffer its size: 6.1" */
+&panel {
+	width-mm = <66>;
+	height-mm = <140>;
+};
+
+/* stock chg_float_voltage is 4350 mV here too */
+&battery {
+	constant-charge-current-max-microamp = <2350000>;
+	charge-full-design-microamp-hours = <3300000>;
+};
+
+/* S6E3HA9 "beyond1 A3 S0" on DSIM0, lit by S-Boot (panel-samsung-s6e3ha9-beyond1) */
+&decon {
+	panel@0 {
+		compatible = "samsung,s6e3ha9-beyond1";
+	};
+};
+
+/*
+ * Cameras off until checked on an S10. The S10 has the S10e's three sensors
+ * plus a telephoto (S5K3M3 on I2C19, MCLK shared with the wide camera behind
+ * SUBCAM_SEL gpg4-3), and stock powers its wide S5K2L4 with another sequence
+ * (no power_seq_id 1, which the S10e has).
+ */
+&hsi2c_0 {
+	camera@10 {
+		status = "disabled";
+	};
+};
+
+&hsi2c_1 {
+	camera@2d {
+		status = "disabled";
+	};
+};
+
+&hsi2c_2 {
+	camera@10 {
+		status = "disabled";
+	};
+};
+
+&main_af {
+	status = "disabled";
+};
+
+&front_af {
+	status = "disabled";
+};
+
+&csis0 {
+	status = "disabled";
+};
+
+&csis1 {
+	status = "disabled";
+};
+
+&csis2 {
+	status = "disabled";
+};
+
+/*
+ * The SoC sleep's pin states as stock sets them on the S10: gpg4-3 (SUBCAM_SEL)
+ * and gpp4-6/7 (the telephoto's I2C19) are connected here, not pulled down;
+ * gpg0-7 keeps no pull; gpg2-1 is an input.
+ */
+&peric0_sleep {
+	keep {
+		samsung,pins = "gpp1-4", "gpp1-5", "gpg0-1", "gpg0-5", "gpg1-0", "gpg2-2", "gpg0-7";
+	};
+
+	keep-down {
+		samsung,pins = "gpg2-4";
+	};
+
+	in {
+		samsung,pins = "gpp2-4", "gpp2-5", "gpp3-4", "gpg1-1", "gpg1-2", "gpg1-3", "gpg1-4", "gpg1-5",
+			       "gpg2-1";
+	};
+
+	in-down {
+		samsung,pins = "gpp2-6", "gpp2-7", "gpg2-3";
+	};
+};
+
+&peric1_sleep {
+	in-down {
+		samsung,pins = "gpp5-4", "gpp5-5", "gpc1-0", "gpc1-1", "gpc1-2", "gpc1-3";
+	};
+};

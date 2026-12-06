@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Galaxy S10+ (beyond2lte, SM-G975F/N) device tree source
+ *
+ * The S10's DT with what differs on the S10+: model, the 6.4" panel
+ * (S6E3HA9 "beyond2 A3 S0": the S10's commands, its own AOR table), the
+ * 4000 mAh battery, and gpg2-3, which the S10+ uses.
+ *
+ * Values from bmk-keyeast/linux-beyond1lte (s10/uboot/, checked there
+ * against the SM-G975N stock firmware); pin sleep states from stock's
+ * exynos9820-beyond2lte_eur_open_gpio_07.dtsi. Not booted on an S10+.
+ */
+
+#include "exynos9820-beyond1lte.dts"
+
+/ {
+	model = "Samsung Galaxy S10+ (SM-G975)";
+	compatible = "samsung,beyond2lte", "samsung,exynos9820";
+};
+
+/* S-Boot's framebuffer is the S10's 1440x3040; the panel is 6.4" */
+&panel {
+	width-mm = <70>;
+	height-mm = <148>;
+};
+
+&decon {
+	panel@0 {
+		compatible = "samsung,s6e3ha9-beyond2";
+	};
+};
+
+&battery {
+	constant-charge-current-max-microamp = <2850000>;
+	charge-full-design-microamp-hours = <4000000>;
+};
+
+&peric0_sleep {
+	in-down {
+		samsung,pins = "gpp2-6", "gpp2-7";
+	};
+};
