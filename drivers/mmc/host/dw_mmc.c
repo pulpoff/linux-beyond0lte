@@ -1845,6 +1845,22 @@ static int dw_mci_data_complete(struct dw_mci *host, struct mmc_data *data)
 	return data->error;
 }
 
+/*
+ * The software data read timeout below is armed once for a whole read, but
+ * TMOUT holds the card's read timeout for ONE block. With the unscaled value
+ * a multi-block read must finish in ~110 ms: a 512 KiB read from an SD card
+ * that delivers 1-2 MB/s from some of its areas runs past that, is cut off,
+ * retried a sector at a time, and seen as a hung card (Galaxy S10e microSD).
+ * Allow the per-block timeout for every block instead, up to 10 s, the limit
+ * Samsung's own driver puts on a whole request. 0 restores the old timeout.
+ */
+static bool sw_drto_per_block = true;
+module_param(sw_drto_per_block, bool, 0644);
+MODULE_PARM_DESC(sw_drto_per_block,
+		 "Scale the software data read timeout with the block count (max 10 s)");
+
+#define DW_MCI_SW_DRTO_MAX_MS	10000
+
 static void dw_mci_set_drto(struct dw_mci *host)
 {
 	const struct dw_mci_drv_data *drv_data = host->drv_data;
@@ -1863,6 +1879,11 @@ static void dw_mci_set_drto(struct dw_mci *host)
 
 	drto_ms = DIV_ROUND_UP_ULL((u64)MSEC_PER_SEC * drto_clks * drto_div,
 				   host->bus_hz);
+
+	if (READ_ONCE(sw_drto_per_block) && host->data &&
+	    host->data->blocks > 1)
+		drto_ms = min_t(u64, (u64)drto_ms * host->data->blocks,
+				DW_MCI_SW_DRTO_MAX_MS);
 
 	dev_dbg(host->dev, "drto_ms: %u\n", drto_ms);
 
