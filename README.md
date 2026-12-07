@@ -1,9 +1,15 @@
-Linux 7.2.15 for the Samsung Galaxy S10e (beyond0lte, SM-G970F)
-================================================================
+Linux 7.2.15 for the Samsung Galaxy S10e, S10 and S10+ (beyond0lte, beyond1lte, beyond2lte)
+============================================================================================
 
 Mainline Linux for the Samsung Galaxy S10e (SM-G970F, codename beyond0lte, Exynos 9820). It runs the
 phone on **[VibeOS](https://github.com/pulpoff/vibeos)** (Debian with Mobian's repository and VibeOS's GNOME
 Shell), next to LineageOS.
+
+**This branch, `s10-series`, adds the Galaxy S10 (SM-G973F, beyond1lte) and S10+ (SM-G975F, beyond2lte)**
+with the same kernel: one Image, one module set and one configuration for all three phones; only the device
+tree differs, and U-Boot picks it. The S10 and S10+ support has **not run on either phone yet**. If you have
+one, please try it and report what works in an issue here (see The Galaxy S10 and S10+ below). The S10e
+part is unchanged and stays on `main`.
 
 The tree is stable **v7.2.15**, plus the Exynos 9820 work of
 [chiffathefox/exynos-9820-mainline-linux](https://github.com/chiffathefox/exynos-9820-mainline-linux)
@@ -11,7 +17,8 @@ The tree is stable **v7.2.15**, plus the Exynos 9820 work of
 this tree: it is built into U-Boot and handed to Linux from there (see `mobian/uboot/`).
 
 7.2.15 is the last 7.2 stable release: kernel.org has marked 7.2 end of life, and this tree stays on it.
-Use the `main` branch; updates are commits on it, one per change.
+Use the `main` branch for the S10e; updates are commits on it, one per change. The S10 and S10+ support is
+on the `s10-series` branch until it has run on those phones.
 
 Releases
 ========
@@ -23,6 +30,43 @@ what that release's build took from it:
 - `vibeos-0.1.5`: VibeOS 0.1.5, kernel release `7.2.15-s10e-2`.
 - `vibeos-0.1.6`: VibeOS 0.1.6, kernel release `7.2.15-s10e-2` with the display modules of the update below,
   which `main` contains.
+
+The Galaxy S10 and S10+
+=======================
+
+Same SoC, modem, Wi-Fi, sound and sensors as the S10e; the screen is the main difference. What this branch
+adds for them:
+
+* **Display:** `panel-samsung-s6e3ha9-beyond1`, the 1440x3040 command-mode AMOLEDs of the S10 ("beyond1 A3
+  S0") and S10+ ("beyond2 A3 S0"). Like the S10e's panel driver, it takes the panel over lit from S-Boot and
+  sends only DCS commands (sleep in/out, display on/off, brightness); it never resets the panel or switches
+  its supplies. It is a module, `CONFIG_DRM_PANEL_SAMSUNG_S6E3HA9_BEYOND1=m`; the S10e does not load it.
+* **DECON takes over S-Boot's picture at 1440x3040.** It reads the size S-Boot programmed instead of assuming
+  the S10e's 1080x2280, and accepts only the two sizes S-Boot of the S10 family sets up.
+* **Device trees** (`mobian/uboot/`): `exynos9820-beyond1lte.dts` is the S10e's device tree plus what differs
+  on the S10: the model, a 1440x3040 framebuffer, the S6E3HA9 panel, a 3300 mAh battery and the SoC sleep's
+  pin states where stock's S10 table differs. `exynos9820-beyond2lte.dts` is the S10's plus the S10+'s 6.4"
+  panel variant and 4000 mAh battery.
+* **One U-Boot for all three.** It carries the three device trees and picks one by S-Boot's bootloader string
+  (G970 = S10e, G973 = S10, G975 = S10+); the one it picks is the one Linux gets. The S10e's device tree it
+  builds is byte for byte the one VibeOS 0.1.8 ships.
+
+Not there yet on the S10 and S10+:
+
+* **Cameras are off.** The S10 adds a telephoto camera that shares the wide camera's clock, and stock powers
+  the wide camera differently there.
+* **No install zip.** VibeOS 0.1.8's zip is for the S10e only. A zip for the whole series, which installs the
+  part for the phone it runs on, is planned.
+* **The fingerprint sensor** (Qualcomm's ultrasonic sensor under the screen) sits behind Samsung's secure world,
+  as the S10e's does.
+
+The panel driver and the DECON size change are from
+[bmk-keyeast/linux-beyond1lte](https://github.com/bmk-keyeast/linux-beyond1lte) (branch `s10-kvm`), with
+the panel's command bytes from [butztill/s10-linux](https://github.com/butztill/s10-linux). Thank you.
+
+**Testing on an S10 or S10+:** what we would most like to hear is whether the screen comes up and stays
+lit, then touch, Wi-Fi, sound, calls and sleep. A serial or USB-rescue log of the first boot helps most when
+something fails. Open an issue on this repository with the model (SM-G973F or SM-G975F) and what you saw.
 
 New in this version
 ===================
