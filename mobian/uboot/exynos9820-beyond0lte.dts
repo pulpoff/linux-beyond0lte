@@ -269,6 +269,16 @@
 };
 
 &pinctrl_alive {
+	/* microSD card detect: low with a card in (stock: card-detect gpa1-5, no invert) */
+	sd2_cd: sd2-cd-pins {
+		/* fixed phandle: every other node keeps the shipped DTB's number */
+		phandle = <0xf005>;
+		samsung,pins = "gpa1-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <4>;
+	};
+
 	/* NFC IRQ (chip -> AP, rising), held low while the chip is off */
 	nfc_irq: nfc-irq-pins {
 		samsung,pins = "gpa1-2";
@@ -680,6 +690,29 @@
 				regulator-min-microvolt = <3000000>;
 				regulator-max-microvolt = <3000000>;
 				regulator-boot-on;
+			};
+
+			/*
+			 * The microSD slot, as stock wires it on the S10e, S10 and S10+:
+			 * LDO2M the SD I/O (stock "vqmmc", 1.7-2.8 V), LDO15M the card
+			 * (stock "vmmc", 2.8 V). Nothing else uses them.
+			 */
+			ldo2m: ldo2m {
+				/* fixed phandle: every other node keeps the shipped DTB's number */
+				phandle = <0xf006>;
+				regulator-name = "vqmmc";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			ldo15m: ldo15m {
+
+				/* fixed phandle: every other node keeps the shipped DTB's number */
+
+				phandle = <0xf007>;
+				regulator-name = "vmmc";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 
 			ldo17m: ldo17m {
@@ -1374,4 +1407,27 @@
 			samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 		};
 	};
+};
+
+/*
+ * The microSD slot (hybrid SIM tray). 4 bits at SD high speed for a start: no
+ * UHS, so the I/O stays at 2.8 V and no tuning is needed. Timings are stock's
+ * (sdr <3 0 2 0>, ddr <3 0 2 1> in Samsung's div, fine drive, drive, sample
+ * order), here as <sample drive>.
+ */
+&mmc_2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sd2_clk &sd2_cmd &sd2_bus1 &sd2_bus4 &sd2_cd>;
+	bus-width = <4>;
+	cap-sd-highspeed;
+	card-detect-delay = <200>;
+	cd-gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+	clock-frequency = <800000000>;
+	disable-wp;
+	vmmc-supply = <&ldo15m>;
+	vqmmc-supply = <&ldo2m>;
+	samsung,dw-mshc-ciu-div = <3>;
+	samsung,dw-mshc-sdr-timing = <0 2>;
+	samsung,dw-mshc-ddr-timing = <1 2>;
+	status = "okay";
 };

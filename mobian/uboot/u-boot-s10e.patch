@@ -133,7 +133,7 @@ index 4e68f8c3..5edd83c0 100644
 -button_cmd_0=mw.l 0x19030070 0x1281 1; bootmenu
 +button_cmd_0=mw.l 0x19030070 0x1281 1; run s10e_screen; bootmenu
 diff --git a/configs/exynos9820_defconfig b/configs/exynos9820_defconfig
-index 173fd063..243a84a3 100644
+index 173fd063..7a4fae64 100644
 --- a/configs/exynos9820_defconfig
 +++ b/configs/exynos9820_defconfig
 @@ -41,7 +41,7 @@ CONFIG_CMD_FS_GENERIC=y
@@ -145,7 +145,15 @@ index 173fd063..243a84a3 100644
  CONFIG_MULTI_DTB_FIT=y
  CONFIG_DM_WARN=y
  CONFIG_DM_DEBUG=y
-@@ -94,3 +94,7 @@ CONFIG_VIDEO=y
+@@ -62,6 +62,7 @@ CONFIG_MMC_IO_VOLTAGE=y
+ CONFIG_MMC_UHS_SUPPORT=y
+ CONFIG_MMC_HS400_SUPPORT=y
+ CONFIG_MMC_DW=y
++# CONFIG_MMC_DW_EXYNOS is not set
+ CONFIG_PHY=y
+ CONFIG_PHY_EXYNOS_UFS=y
+ CONFIG_PHY_EXYNOS_USBDRD=y
+@@ -94,3 +95,7 @@ CONFIG_VIDEO=y
  CONFIG_VIDEO_FONT_16X32=y
  CONFIG_VIDEO_SIMPLE=y
  CONFIG_HEXDUMP=y
@@ -308,6 +316,59 @@ index 2fef8523..d5d82ccd 100644
  			reg = <0x0 0xf0000000 0xb900000>;
  			no-map;
  		};
+diff --git a/dts/upstream/src/arm64/exynos/exynos9820-pinctrl.dtsi b/dts/upstream/src/arm64/exynos/exynos9820-pinctrl.dtsi
+index 99340597..506a8bfb 100644
+--- a/dts/upstream/src/arm64/exynos/exynos9820-pinctrl.dtsi
++++ b/dts/upstream/src/arm64/exynos/exynos9820-pinctrl.dtsi
+@@ -471,6 +471,48 @@
+ };
+ 
+ &pinctrl_fsys1 {
++	sd2_clk: sd2-clk-pins {
++		/* fixed phandle: every other node keeps the shipped DTB's number */
++		phandle = <0xf001>;
++		samsung,pins = "gpf1-0";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <4>;
++	};
++
++	sd2_cmd: sd2-cmd-pins {
++
++		/* fixed phandle: every other node keeps the shipped DTB's number */
++
++		phandle = <0xf002>;
++		samsung,pins = "gpf1-1";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
++		samsung,pin-drv = <3>;
++	};
++
++	sd2_bus1: sd2-bus-width1-pins {
++
++		/* fixed phandle: every other node keeps the shipped DTB's number */
++
++		phandle = <0xf003>;
++		samsung,pins = "gpf1-2";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
++		samsung,pin-drv = <3>;
++	};
++
++	sd2_bus4: sd2-bus-width4-pins {
++
++		/* fixed phandle: every other node keeps the shipped DTB's number */
++
++		phandle = <0xf004>;
++		samsung,pins = "gpf1-3", "gpf1-4", "gpf1-5";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
++		samsung,pin-drv = <3>;
++	};
++
+ 	gpf1: gpf1-gpio-bank {
+ 		gpio-controller;
+ 		#gpio-cells = <2>;
 diff --git a/dts/upstream/src/arm64/exynos/exynos9820-tmu.dtsi b/dts/upstream/src/arm64/exynos/exynos9820-tmu.dtsi
 index ecbd426a..cdc35ba4 100644
 --- a/dts/upstream/src/arm64/exynos/exynos9820-tmu.dtsi
@@ -395,7 +456,7 @@ index ecbd426a..cdc35ba4 100644
  
  		isp-thermal {
 diff --git a/dts/upstream/src/arm64/exynos/exynos9820.dtsi b/dts/upstream/src/arm64/exynos/exynos9820.dtsi
-index b769dd47..cc4bda48 100644
+index b769dd47..1fd2ee97 100644
 --- a/dts/upstream/src/arm64/exynos/exynos9820.dtsi
 +++ b/dts/upstream/src/arm64/exynos/exynos9820.dtsi
 @@ -616,6 +616,42 @@
@@ -956,7 +1017,29 @@ index b769dd47..cc4bda48 100644
  		pinctrl_fsys1: pinctrl@13c40000 {
  			compatible = "samsung,exynos9820-pinctrl";
  			reg = <0x13c40000 0x1000>;
-@@ -1040,6 +1526,7 @@
+@@ -928,6 +1414,21 @@
+ 			interrupts = <GIC_SPI 251 IRQ_TYPE_LEVEL_HIGH>;
+ 		};
+ 
++		/* the microSD slot's DesignWare controller (stock dwmmc2, INTREQ__MMC_CARD) */
++		mmc_2: mmc@13d00000 {
++			compatible = "samsung,exynos9820-dw-mshc-smu",
++				     "samsung,exynos7-dw-mshc-smu";
++			reg = <0x13d00000 0x2000>;
++			interrupts = <GIC_SPI 250 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_MMC_CARD_I_ACLK>,
++				 <&cmu_fsys1 CLK_GOUT_FSYS1_MMC_CARD_SDCLKIN>;
++			clock-names = "biu", "ciu";
++			fifo-depth = <64>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		ufs: ufs@13d60000 {
+ 			compatible = "samsung,exynos9820-ufs";
+ 			reg = <0x13d60000 0x200>,	/* 0: HCI standard */
+@@ -1040,6 +1541,7 @@
  			reg = <0x15861900 0x20>;
  			#power-domain-cells = <0>;
  			label = "AUD";
@@ -964,7 +1047,7 @@ index b769dd47..cc4bda48 100644
  		};
  
  		pd_npu0: power-domain@15861d00 {
-@@ -1127,6 +1614,8 @@
+@@ -1127,6 +1629,8 @@
  			#power-domain-cells = <0>;
  			/* power-domains = <&pd_dpu>; */
  			label = "ISPPRE";
@@ -973,7 +1056,7 @@ index b769dd47..cc4bda48 100644
  		};
  
  		pd_iva: power-domain@15862580 {
-@@ -1141,8 +1630,11 @@
+@@ -1141,8 +1645,11 @@
  			reg = <0x15862600 0x20>;
  			#power-domain-cells = <0>;
  			label = "MFC";
@@ -985,7 +1068,7 @@ index b769dd47..cc4bda48 100644
  		pd_vts: power-domain@15862a80 {
  			compatible = "samsung,exynos9820-pd";
  			reg = <0x15862a80 0x20>;
-@@ -1201,6 +1693,38 @@
+@@ -1201,6 +1708,38 @@
  			};
  		};
  
@@ -1024,7 +1107,7 @@ index b769dd47..cc4bda48 100644
  		usi_cmgp3: usi@15d600c0 {
  			compatible = "samsung,exynos850-usi";
  			reg = <0x15d600c0 0x20>;
-@@ -1253,11 +1777,237 @@
+@@ -1253,11 +1792,237 @@
  			/* Clock omitted to keep the clock driver simple */
  		};
  
@@ -1262,7 +1345,7 @@ index b769dd47..cc4bda48 100644
  		cmu_dpu: clock-controller@19000000 {
  			compatible = "samsung,exynos9820-cmu-dpu";
  			reg = <0x19000000 0x10000>;
-@@ -1270,6 +2020,40 @@
+@@ -1270,6 +2035,40 @@
  			samsung,sysreg = <&sysreg_dpu>;
  		};
  
@@ -1324,10 +1407,10 @@ index 05d3f989..4095fa41 100644
  #endif
 diff --git a/dts/upstream/src/arm64/exynos/exynos9820-beyond0lte.dts b/dts/upstream/src/arm64/exynos/exynos9820-beyond0lte.dts
 new file mode 100644
-index 00000000..97683d80
+index 00000000..cd9fc16c
 --- /dev/null
 +++ b/dts/upstream/src/arm64/exynos/exynos9820-beyond0lte.dts
-@@ -0,0 +1,1377 @@
+@@ -0,0 +1,1433 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +/*
 + * Samsung Galaxy S10e (beyond0lte/SM-G970F) device tree source
@@ -1599,6 +1682,16 @@ index 00000000..97683d80
 +};
 +
 +&pinctrl_alive {
++	/* microSD card detect: low with a card in (stock: card-detect gpa1-5, no invert) */
++	sd2_cd: sd2-cd-pins {
++		/* fixed phandle: every other node keeps the shipped DTB's number */
++		phandle = <0xf005>;
++		samsung,pins = "gpa1-5";
++		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
++		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
++		samsung,pin-drv = <4>;
++	};
++
 +	/* NFC IRQ (chip -> AP, rising), held low while the chip is off */
 +	nfc_irq: nfc-irq-pins {
 +		samsung,pins = "gpa1-2";
@@ -2010,6 +2103,29 @@ index 00000000..97683d80
 +				regulator-min-microvolt = <3000000>;
 +				regulator-max-microvolt = <3000000>;
 +				regulator-boot-on;
++			};
++
++			/*
++			 * The microSD slot, as stock wires it on the S10e, S10 and S10+:
++			 * LDO2M the SD I/O (stock "vqmmc", 1.7-2.8 V), LDO15M the card
++			 * (stock "vmmc", 2.8 V). Nothing else uses them.
++			 */
++			ldo2m: ldo2m {
++				/* fixed phandle: every other node keeps the shipped DTB's number */
++				phandle = <0xf006>;
++				regulator-name = "vqmmc";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++
++			ldo15m: ldo15m {
++
++				/* fixed phandle: every other node keeps the shipped DTB's number */
++
++				phandle = <0xf007>;
++				regulator-name = "vmmc";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
 +			};
 +
 +			ldo17m: ldo17m {
@@ -2704,6 +2820,29 @@ index 00000000..97683d80
 +			samsung,pin-pud-pdn = <EXYNOS_PIN_PULL_NONE>;
 +		};
 +	};
++};
++
++/*
++ * The microSD slot (hybrid SIM tray). 4 bits at SD high speed for a start: no
++ * UHS, so the I/O stays at 2.8 V and no tuning is needed. Timings are stock's
++ * (sdr <3 0 2 0>, ddr <3 0 2 1> in Samsung's div, fine drive, drive, sample
++ * order), here as <sample drive>.
++ */
++&mmc_2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&sd2_clk &sd2_cmd &sd2_bus1 &sd2_bus4 &sd2_cd>;
++	bus-width = <4>;
++	cap-sd-highspeed;
++	card-detect-delay = <200>;
++	cd-gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
++	clock-frequency = <800000000>;
++	disable-wp;
++	vmmc-supply = <&ldo15m>;
++	vqmmc-supply = <&ldo2m>;
++	samsung,dw-mshc-ciu-div = <3>;
++	samsung,dw-mshc-sdr-timing = <0 2>;
++	samsung,dw-mshc-ddr-timing = <1 2>;
++	status = "okay";
 +};
 diff --git a/include/video_font_ter32x64.h b/include/video_font_ter32x64.h
 new file mode 100644

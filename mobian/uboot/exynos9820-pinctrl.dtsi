@@ -471,6 +471,48 @@
 };
 
 &pinctrl_fsys1 {
+	sd2_clk: sd2-clk-pins {
+		/* fixed phandle: every other node keeps the shipped DTB's number */
+		phandle = <0xf001>;
+		samsung,pins = "gpf1-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <4>;
+	};
+
+	sd2_cmd: sd2-cmd-pins {
+
+		/* fixed phandle: every other node keeps the shipped DTB's number */
+
+		phandle = <0xf002>;
+		samsung,pins = "gpf1-1";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <3>;
+	};
+
+	sd2_bus1: sd2-bus-width1-pins {
+
+		/* fixed phandle: every other node keeps the shipped DTB's number */
+
+		phandle = <0xf003>;
+		samsung,pins = "gpf1-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <3>;
+	};
+
+	sd2_bus4: sd2-bus-width4-pins {
+
+		/* fixed phandle: every other node keeps the shipped DTB's number */
+
+		phandle = <0xf004>;
+		samsung,pins = "gpf1-3", "gpf1-4", "gpf1-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <3>;
+	};
+
 	gpf1: gpf1-gpio-bank {
 		gpio-controller;
 		#gpio-cells = <2>;
