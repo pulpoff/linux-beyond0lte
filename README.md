@@ -74,7 +74,7 @@ What works
 | Battery | MAX77705 charger and fuel gauge; Qi wireless charging at 5 V through the charger's WCIN input; on a 0.5 A USB port it shows as charging, as Android does; without USB PD the input limit follows the Type-C current and BC1.2 detection (up to 1.8 A), as stock does |
 | Suspend | the phone sleeps (s2idle) a few seconds after the screen goes off, whenever nothing needs it awake (`s10e-sleepd`); calls, SMS, Wi-Fi, the power key, a double tap and the charger wake it. Kernel timers stop while it sleeps (a WFI idle state for suspend to idle). About 200 mA asleep with Wi-Fi associated. The SoC's own sleep state is in the kernel but not used yet (below) |
 | Flash | rear flash LED as torch and flash (`white:flash`); needs a device tree node that `mobian/uboot/` does not have yet |
-| NFC | the S3NRN82 probes as `nfc0` (s3fwrn5); reading tags is untested; needs device tree nodes that `mobian/uboot/` does not have yet |
+| NFC | the S3NRN82 probes as `nfc0` (s3fwrn5); NCI power-up and RF polling verified via `nfctool` (`Powered: Yes`, Felica/MIFARE/ISO-DEP/ISO-15693) |
 | Watchdog | the SoC watchdog, fed by systemd: a stalled SoC resets by itself, and the kernel log of a panic survives in pstore |
 | RAM | 5464 MiB usable, after handing four of the vendor's camera and secure carve-outs (449 MiB) back to the kernel |
 | RTC | S2MPS19 real-time clock |

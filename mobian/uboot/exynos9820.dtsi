@@ -1381,6 +1381,19 @@
 			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_SYSREG_FSYS1_PCLK>;
 		};
 
+		mmc_2: mmc@13d00000 {
+			compatible = "samsung,exynos7-dw-mshc-smu", "samsung,exynos7-dw-mshc";
+			reg = <0x13d00000 0x2000>;
+			interrupts = <GIC_SPI 250 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&cmu_fsys1 CLK_GOUT_FSYS1_MMC_CARD_I_ACLK>,
+				 <&cmu_fsys1 CLK_GOUT_FSYS1_MMC_CARD_SDCLKIN>;
+			clock-names = "biu", "ciu";
+			fifo-depth = <64>;
+			status = "disabled";
+		};
+
 		/* GEN2 root complex for the Wi-Fi (downstream pcie_0) */
 		pcie_wifi: pcie@13f00000 {
 			compatible = "samsung,exynos9820-pcie";
