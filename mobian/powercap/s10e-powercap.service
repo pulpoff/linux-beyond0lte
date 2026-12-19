@@ -1,0 +1,12 @@
+[Unit]
+Description=S10e: cap the CPU clusters and GPU for heat and battery
+After=s10e-gpu-load.service systemd-udevd.service
+Wants=s10e-gpu-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/s10e-powercap
+
+[Install]
+WantedBy=multi-user.target

@@ -120,8 +120,8 @@ index 4e68f8c3..5edd83c0 100644
 -bootmenu_3=Reboot=reset
 -bootmenu_4=Power Off=poweroff
 -bootmenu_5=Recovery=run reboot_recovery
-+bootmenu_0=Mobian=run s10e_boot
-+bootmenu_1=Mobian, previous kernel=setenv s10e_image Image.prev; run s10e_boot
++bootmenu_0=VibeOS=run s10e_boot
++bootmenu_1=VibeOS, previous kernel=setenv s10e_image Image.prev; run s10e_boot
 +bootmenu_2=Rescue shell (USB)=run s10e_stay
 +bootmenu_3=LineageOS=run reboot_lineage
 +bootmenu_4=Download mode=run reboot_download

@@ -1,0 +1,41 @@
+#!/bin/sh
+# s10e-powercap: caps the S10e's CPU clusters and GPU, so it heats up less and drains less.
+# Values are kHz; the config is /etc/s10e-powercap.conf. An empty or missing cap leaves that part alone.
+# Clock caps need no kernel or U-Boot change: scaling_max_freq and devfreq max_freq are plain sysfs.
+set -eu
+CONF=${S10E_POWERCAP_CONF:-/etc/s10e-powercap.conf}
+[ -r "$CONF" ] && . "$CONF"
+CAP_LITTLE=${CAP_LITTLE:-}   # policy0: cpu0-3, Cortex-A55
+CAP_MID=${CAP_MID:-}         # policy4: cpu4-5, Cortex-A75
+CAP_BIG=${CAP_BIG:-}         # policy6: cpu6-7, Cortex-A76 (cheetah)
+CAP_GPU=${CAP_GPU:-}         # Mali-G76 (panfrost devfreq), if devfreq is up
+
+cap_policy() { # policy_number cap_khz
+	p=/sys/devices/system/cpu/cpufreq/policy$1
+	[ -n "$2" ] && [ -w "$p/scaling_max_freq" ] || return 0
+	hw=$(cat "$p/cpuinfo_max_freq")
+	want=$2
+	[ "$want" -gt "$hw" ] && want=$hw
+	# the minimum must not sit above the new maximum
+	min=$(cat "$p/scaling_min_freq")
+	[ "$min" -gt "$want" ] && echo "$want" > "$p/scaling_min_freq"
+	echo "$want" > "$p/scaling_max_freq"
+	echo "policy$1: max $want kHz (hardware $hw)"
+}
+
+cap_gpu() {
+	[ -n "$CAP_GPU" ] || return 0
+	for d in /sys/class/devfreq/*.gpu; do
+		[ -w "$d/max_freq" ] || continue
+		want=$CAP_GPU
+		hw=$(cat "$d/available_frequencies" | tr ' ' '\n' | sort -n | tail -1)
+		[ -n "$hw" ] && [ "$want" -gt "$hw" ] && want=$hw
+		echo "$want" > "$d/max_freq"
+		echo "gpu: max $want kHz"
+	done
+}
+
+cap_policy 0 "$CAP_LITTLE"
+cap_policy 4 "$CAP_MID"
+cap_policy 6 "$CAP_BIG"
+cap_gpu
