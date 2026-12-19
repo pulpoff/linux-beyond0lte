@@ -23,6 +23,13 @@ what that release's build took from it:
 - `vibeos-0.1.5`: VibeOS 0.1.5, kernel release `7.2.15-s10e-2`.
 - `vibeos-0.1.6`: VibeOS 0.1.6, kernel release `7.2.15-s10e-2` with the display modules of the update below,
   which `main` contains.
+- Branch `s10e-3-thermal1`: kernel release `7.2.15-s10e-3`, build `#thermal1`, the kernel of VibeOS's S10e, S10
+  and S10+ device package from 0.1.8+4. Up to the commit "7.2.15-s10e-3 #thermal1: kernel.config and the README" it
+  is the Image's source: `main` with the microSD fixes (the two mmc commits) and the 7.2.15-s10e-3 changes `main`
+  does not have (the call's own PCMs in ABOX, the AOD side-RAM upload taken out again, the charger's overcurrent
+  limit for load spikes); `mobian/kernel.config` is that kernel's configuration. The S10 and S10+ panel and DECON
+  commits after it are the source of the two display modules the package adds for those phones, built against
+  that kernel as external modules (`make -C <build> M=<dir> LOCALVERSION=`).
 
 New in this version
 ===================
@@ -118,7 +125,8 @@ make ARCH=arm64 LLVM=1 LOCALVERSION= olddefconfig      # starting from mobian/ke
 make ARCH=arm64 LLVM=1 LOCALVERSION= Image modules
 ```
 
-The kernel release is `7.2.15-s10e-2`. Pass `LOCALVERSION=` to every make, or it gains a `+`.
+The kernel release is `7.2.15-s10e-3` (`7.2.15-s10e-2` on `main`). Pass `LOCALVERSION=` to every make, or it gains
+a `+`.
 
 Changes for the Galaxy S10e
 ===========================
