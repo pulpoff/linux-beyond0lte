@@ -1927,6 +1927,32 @@ static int s5p_mfc_enc_s_ctrl(struct v4l2_ctrl *ctrl)
 		p->num_b_frame = ctrl->val;
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_PROFILE:
+		/*
+		 * v12+ number the profiles as Samsung's own driver for v13
+		 * does (E_PICTURE_PROFILE: baseline 0, main 1, high 2,
+		 * constrained baseline 3), as this driver's UHD case already
+		 * assumes (0x2 for high); with the older numbers below a
+		 * request for high gave main, and main gave baseline.
+		 */
+		if (IS_MFCV12(dev)) {
+			switch (ctrl->val) {
+			case V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE:
+				p->codec.h264.profile = 0;
+				break;
+			case V4L2_MPEG_VIDEO_H264_PROFILE_MAIN:
+				p->codec.h264.profile = 1;
+				break;
+			case V4L2_MPEG_VIDEO_H264_PROFILE_HIGH:
+				p->codec.h264.profile = 2;
+				break;
+			case V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE:
+				p->codec.h264.profile = 3;
+				break;
+			default:
+				ret = -EINVAL;
+			}
+			break;
+		}
 		switch (ctrl->val) {
 		case V4L2_MPEG_VIDEO_H264_PROFILE_MAIN:
 			p->codec.h264.profile =
