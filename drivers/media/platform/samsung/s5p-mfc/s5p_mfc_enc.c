@@ -1406,7 +1406,9 @@ static int vidioc_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	} else if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
 		/* This is run on capture (encoder src) */
 		pix_fmt_mp->width = ctx->img_width;
-		pix_fmt_mp->height = ctx->img_height;
+		pix_fmt_mp->height = IS_MFCV12(ctx->dev) ?
+			s5p_mfc_enc_src_rows_v12(ctx->img_height) :
+			ctx->img_height;
 
 		pix_fmt_mp->field = V4L2_FIELD_NONE;
 		pix_fmt_mp->pixelformat = ctx->src_fmt->fourcc;
@@ -1506,6 +1508,13 @@ static int vidioc_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 			ctx->img_width, ctx->img_height);
 
 		s5p_mfc_hw_call(dev->mfc_ops, enc_calc_src_size, ctx);
+		/*
+		 * v12+: the frame's rows with the padding (the image itself
+		 * is still img_width x img_height, the encoded size).
+		 */
+		if (IS_MFCV12(dev))
+			pix_fmt_mp->height =
+				s5p_mfc_enc_src_rows_v12(ctx->img_height);
 		pix_fmt_mp->plane_fmt[0].sizeimage = ctx->luma_size;
 		pix_fmt_mp->plane_fmt[0].bytesperline = ctx->stride[0];
 		pix_fmt_mp->plane_fmt[1].sizeimage = ctx->chroma_size;
@@ -2630,6 +2639,8 @@ static void s5p_mfc_buf_queue(struct vb2_buffer *vb)
 	if (vq->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		mfc_buf = &ctx->dst_bufs[vb->index];
 		mfc_buf->flags &= ~MFC_BUF_FLAG_USED;
+		/* a bitstream buffer is progressive, never V4L2_FIELD_ANY */
+		to_vb2_v4l2_buffer(vb)->field = V4L2_FIELD_NONE;
 		/* Mark destination as available for use by MFC */
 		spin_lock_irqsave(&dev->irqlock, flags);
 		list_add_tail(&mfc_buf->list, &ctx->dst_queue);

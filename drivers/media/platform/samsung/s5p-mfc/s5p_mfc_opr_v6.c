@@ -590,28 +590,33 @@ static void s5p_mfc_enc_calc_src_size_v6(struct s5p_mfc_ctx *ctx)
 	mb_height = MB_HEIGHT(ctx->img_height);
 
 	if (IS_MFCV12(ctx->dev)) {
+		/*
+		 * Whole rows (see s5p_mfc_enc_src_rows_v12()): luma 32 rows
+		 * and chroma 16 past the macroblock-aligned frame, at least the
+		 * 256 pad bytes (MFC_LUMA_PAD_BYTES_V7, MFC_CHROMA_PAD_BYTES_V12)
+		 * the planes had before.
+		 */
+		unsigned int rows = s5p_mfc_enc_src_rows_v12(ctx->img_height);
+
 		switch (ctx->src_fmt->fourcc) {
 		case V4L2_PIX_FMT_NV12M:
 		case V4L2_PIX_FMT_NV21M:
 			ctx->stride[0] = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN_V6);
 			ctx->stride[1] = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN_V6);
-			ctx->luma_size = ALIGN(ctx->stride[0] * ALIGN(ctx->img_height, 16), 256);
-			ctx->chroma_size = ALIGN(ctx->stride[0] * ALIGN(ctx->img_height / 2, 16),
-					256);
+			ctx->luma_size = ctx->stride[0] * rows;
+			ctx->chroma_size = ctx->stride[1] * (rows / 2);
+			ctx->chroma_size_1 = 0;
 			break;
 		case V4L2_PIX_FMT_YUV420M:
 		case V4L2_PIX_FMT_YVU420M:
 			ctx->stride[0] = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN_V6);
 			ctx->stride[1] = ALIGN(ctx->img_width / 2, S5P_FIMV_NV12M_HALIGN_V6);
 			ctx->stride[2] = ALIGN(ctx->img_width / 2, S5P_FIMV_NV12M_HALIGN_V6);
-			ctx->luma_size = ctx->stride[0] * ALIGN(ctx->img_height, 16);
-			ctx->chroma_size =  ctx->stride[1] * ALIGN(ctx->img_height / 2, 16);
-			ctx->chroma_size_1 =  ctx->stride[2] * ALIGN(ctx->img_height / 2, 16);
+			ctx->luma_size = ctx->stride[0] * rows;
+			ctx->chroma_size = ctx->stride[1] * (rows / 2);
+			ctx->chroma_size_1 = ctx->stride[2] * (rows / 2);
 			break;
 		}
-		ctx->luma_size += MFC_LUMA_PAD_BYTES_V7;
-		ctx->chroma_size += MFC_CHROMA_PAD_BYTES_V12;
-		ctx->chroma_size_1 += MFC_CHROMA_PAD_BYTES_V12;
 	} else {
 		ctx->buf_width = ALIGN(ctx->img_width, S5P_FIMV_NV12M_HALIGN_V6);
 		ctx->stride[0] = ctx->buf_width;

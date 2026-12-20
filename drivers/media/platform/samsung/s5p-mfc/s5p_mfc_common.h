@@ -793,6 +793,19 @@ void s5p_mfc_cleanup_queue(struct list_head *lh, struct vb2_queue *vq);
 #define IS_MFCV13(dev)		((dev)->variant->version >= 0xD0)
 #define FW_HAS_E_MIN_SCRATCH_BUF(dev) (IS_MFCV10_PLUS(dev))
 
+/*
+ * The rows of a v12+ encoder source plane, as the OUTPUT format's height: the
+ * 16-aligned height and two more macroblock rows, which hold the 256 bytes
+ * the MFC reads past the end of each plane. Every plane is then a whole number
+ * of rows, so a client that places plane n at the sum of the earlier planes'
+ * bytesperline x height (GStreamer's v4l2 elements do) finds it at the start
+ * of its own buffer instead of inside the one before.
+ */
+static inline unsigned int s5p_mfc_enc_src_rows_v12(unsigned int height)
+{
+	return ALIGN(height, 16) + 32;
+}
+
 #define MFC_V5_BIT	BIT(0)
 #define MFC_V6_BIT	BIT(1)
 #define MFC_V7_BIT	BIT(2)
