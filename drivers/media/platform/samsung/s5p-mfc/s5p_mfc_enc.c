@@ -1236,6 +1236,9 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 	int slice_type;
 	unsigned int strm_size;
 	bool src_ready;
+	/* the encoded source frame's timestamp, for its bitstream buffer */
+	u64 enc_ts = 0;
+	bool enc_ts_found = false;
 
 	slice_type = s5p_mfc_hw_call(dev->mfc_ops, get_enc_slice_type, dev);
 	strm_size = s5p_mfc_hw_call(dev->mfc_ops, get_enc_strm_size, dev);
@@ -1261,6 +1264,8 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 				mb_c_1_addr = 0;
 			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
 					== mb_c_1_addr) {
+				enc_ts = mb_entry->b->vb2_buf.timestamp;
+				enc_ts_found = true;
 				list_del(&mb_entry->list);
 				ctx->src_queue_cnt--;
 				vb2_buffer_done(&mb_entry->b->vb2_buf,
@@ -1282,6 +1287,8 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 				mb_c_1_addr = 0;
 			if (enc_y_addr == mb_y_addr && enc_c_addr == mb_c_addr && enc_c_1_addr
 					== mb_c_1_addr) {
+				enc_ts = mb_entry->b->vb2_buf.timestamp;
+				enc_ts_found = true;
 				list_del(&mb_entry->list);
 				ctx->ref_queue_cnt--;
 				vb2_buffer_done(&mb_entry->b->vb2_buf,
@@ -1319,6 +1326,9 @@ static int enc_post_frame_start(struct s5p_mfc_ctx *ctx)
 			mb_entry->b->flags |= V4L2_BUF_FLAG_BFRAME;
 			break;
 		}
+		/* V4L2_BUF_FLAG_TIMESTAMP_COPY: the source frame's timestamp */
+		if (enc_ts_found)
+			mb_entry->b->vb2_buf.timestamp = enc_ts;
 		vb2_set_plane_payload(&mb_entry->b->vb2_buf, 0, strm_size);
 		vb2_buffer_done(&mb_entry->b->vb2_buf, VB2_BUF_STATE_DONE);
 	}
@@ -2724,11 +2734,23 @@ int s5p_mfc_enc_ctrls_setup(struct s5p_mfc_ctx *ctx)
 			if ((controls[i].type == V4L2_CTRL_TYPE_MENU) ||
 				(controls[i].type ==
 					V4L2_CTRL_TYPE_INTEGER_MENU)) {
+				s32 def = controls[i].default_value;
+
+				/*
+				 * v12+: the sequence header comes with the
+				 * first frame, not in a buffer of its own,
+				 * so every encoded buffer belongs to one
+				 * source frame (GStreamer's v4l2 encoders
+				 * pair them by timestamp).
+				 */
+				if (controls[i].id ==
+				    V4L2_CID_MPEG_VIDEO_HEADER_MODE &&
+				    IS_MFCV12(ctx->dev))
+					def = V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME;
 				ctx->ctrls[i] = v4l2_ctrl_new_std_menu(
 					&ctx->ctrl_handler,
 					&s5p_mfc_enc_ctrl_ops, controls[i].id,
-					controls[i].maximum, 0,
-					controls[i].default_value);
+					controls[i].maximum, 0, def);
 			} else {
 				ctx->ctrls[i] = v4l2_ctrl_new_std(
 					&ctx->ctrl_handler,
