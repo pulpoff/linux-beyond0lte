@@ -11,6 +11,7 @@
 #include <linux/slab.h>
 #include <linux/clkdev.h>
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of_address.h>
@@ -389,11 +390,24 @@ void __init samsung_clk_of_register_fixed_ext(struct samsung_clk_provider *ctx,
 }
 
 #ifdef CONFIG_PM_SLEEP
+/* how long the resume waits for a CMU's power domain to be on again */
+#define SAMSUNG_CLK_PD_WAIT_US	2000
+
+static bool samsung_clk_pd_on(const struct samsung_clock_reg_cache *rc)
+{
+	return !rc->pd_status ||
+	       (readl(rc->pd_status) & rc->pd_on) == rc->pd_on;
+}
+
 static int samsung_clk_suspend(void *data)
 {
 	struct samsung_clock_reg_cache *reg_cache;
 
 	list_for_each_entry(reg_cache, &clock_reg_cache_list, node) {
+		/* a CMU whose power domain is off has nothing to save */
+		reg_cache->pd_was_off = !samsung_clk_pd_on(reg_cache);
+		if (reg_cache->pd_was_off)
+			continue;
 		samsung_clk_save(reg_cache->reg_base, reg_cache->sysreg,
 				 reg_cache->rdump, reg_cache->rd_num);
 		samsung_clk_restore(reg_cache->reg_base, reg_cache->sysreg,
@@ -403,13 +417,49 @@ static int samsung_clk_suspend(void *data)
 	return 0;
 }
 
+/*
+ * A CMU in a local power domain that no genpd powers: a SoC sleep may leave
+ * that domain off, or bring it back after the CPU. A write to the CMU then is
+ * an asynchronous SError (Exynos9820's CMU_DPU, 2026-12-21). Wait a little for
+ * the domain; if it stays off, its registers are left alone, as the stock
+ * kernel's pmucal does.
+ */
+static bool samsung_clk_pd_ready(const struct samsung_clock_reg_cache *rc)
+{
+	const char *what = rc->reg_base ? "CMU" : "sysreg";
+	unsigned int us = 0;
+
+	if (rc->pd_was_off) {
+		pr_info("clk: %s of the domain at %pa: off at the suspend, left alone\n",
+			what, &rc->pd_status_pa);
+		return false;
+	}
+	while (!samsung_clk_pd_on(rc)) {
+		if (us >= SAMSUNG_CLK_PD_WAIT_US) {
+			pr_warn("clk: %s of the domain at %pa: still off %u us after the resume (status %08x), not restored\n",
+				what, &rc->pd_status_pa, us,
+				readl(rc->pd_status));
+			return false;
+		}
+		udelay(10);
+		us += 10;
+	}
+	if (us)
+		pr_info("clk: %s of the domain at %pa: on %u us after the resume\n",
+			what, &rc->pd_status_pa, us);
+	return true;
+}
+
 static void samsung_clk_resume(void *data)
 {
 	struct samsung_clock_reg_cache *reg_cache;
 
-	list_for_each_entry(reg_cache, &clock_reg_cache_list, node)
+	list_for_each_entry(reg_cache, &clock_reg_cache_list, node) {
+		if (reg_cache->pd_status && !samsung_clk_pd_ready(reg_cache))
+			continue;
 		samsung_clk_restore(reg_cache->reg_base, reg_cache->sysreg,
 				    reg_cache->rdump, reg_cache->rd_num);
+	}
 }
 
 static const struct syscore_ops samsung_clk_syscore_ops = {
@@ -448,6 +498,36 @@ void samsung_clk_extended_sleep_init(void __iomem *reg_base,
 	reg_cache->rsuspend_num = nr_rsuspend;
 	list_add_tail(&reg_cache->node, &clock_reg_cache_list);
 }
+
+/* the caches of the CMU at @reg_base and of its sysreg wait for its domain */
+static void __init samsung_clk_sleep_init_pd(void __iomem *reg_base,
+			struct regmap *sysreg,
+			const struct samsung_cmu_info *cmu)
+{
+	struct samsung_clock_reg_cache *rc;
+	void __iomem *status;
+
+	if (!cmu->pd_status)
+		return;
+	status = ioremap(cmu->pd_status, sizeof(u32));
+	if (!status) {
+		pr_warn("clk: could not map the domain status at %pa\n",
+			&cmu->pd_status);
+		return;
+	}
+	list_for_each_entry(rc, &clock_reg_cache_list, node) {
+		if (rc->reg_base ? rc->reg_base != reg_base :
+				   (!sysreg || rc->sysreg != sysreg))
+			continue;
+		rc->pd_status = status;
+		rc->pd_status_pa = cmu->pd_status;
+		rc->pd_on = cmu->pd_on;
+	}
+}
+#else
+static inline void samsung_clk_sleep_init_pd(void __iomem *reg_base,
+			struct regmap *sysreg,
+			const struct samsung_cmu_info *cmu) {}
 #endif
 
 /**
@@ -554,6 +634,7 @@ struct samsung_clk_provider * __init samsung_cmu_register_one(
 
 	/* sysreg DT nodes reference a clock in this CMU */
 	samsung_en_dyn_root_clk_gating(np, ctx, cmu, false);
+	samsung_clk_sleep_init_pd(reg_base, ctx->sysreg, cmu);
 
 	return ctx;
 }

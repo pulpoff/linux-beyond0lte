@@ -328,6 +328,10 @@ struct samsung_clock_reg_cache {
 	unsigned int rd_num;
 	const struct samsung_clk_reg_dump *rsuspend;
 	unsigned int rsuspend_num;
+	void __iomem *pd_status;
+	phys_addr_t pd_status_pa;
+	u32 pd_on;
+	bool pd_was_off;
 };
 
 /**
@@ -360,6 +364,11 @@ struct samsung_clock_reg_cache {
  * @option_offset: option reg offset. Enables auto clk mode for entire CMU
  * @drcg_offset: dynamic root clk gate enable register offset in sysreg
  * @memclk_offset: memclk enable register offset in sysreg
+ * @pd_status: for a CMU in a local power domain that no genpd powers (the
+ *	bootloader leaves it on), the physical address of the PMU's STATUS
+ *	register of that domain; 0 for any other CMU. The syscore save and
+ *	restore leave the CMU and its sysreg alone while the domain is off.
+ * @pd_on: the bits of @pd_status that are set while the domain is on
  */
 struct samsung_cmu_info {
 	const struct samsung_pll_clock *pll_clks;
@@ -395,6 +404,8 @@ struct samsung_cmu_info {
 	u32 option_offset;
 	u32 drcg_offset;
 	u32 memclk_offset;
+	phys_addr_t pd_status;
+	u32 pd_on;
 };
 
 struct samsung_clk_provider *samsung_clk_init(struct device *dev,

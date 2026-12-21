@@ -42,6 +42,19 @@
 #define EXYNOS9820_MEMCLK_OFFSET   0x108
 
 /*
+ * The PMU's STATUS registers of the DPU and FSYS0A local power domains, which
+ * the DT leaves without a genpd (S-Boot powers them on, Linux never turns them
+ * off); bit 0 is set while a domain is on. The syscore save and restore of
+ * CMU_DPU and CMU_FSYS0A wait for it: a write to CMU_DPU in the first syscore
+ * resume after a SoC sleep was an SError (2026-12-21, the panel in its low
+ * power mode). The stock kernel saves and restores these CMUs only while
+ * their domain is on too (flexpmu_cal_local_exynos9820.h).
+ */
+#define EXYNOS9820_PMU_DPU_STATUS	0x15861e04
+#define EXYNOS9820_PMU_FSYS0A_STATUS	0x15862204
+#define EXYNOS9820_PD_STATUS_ON		BIT(0)
+
+/*
  * Register offsets for CMU_PERIS (0x10020000)
  */
 #define PLL_CON0_MUX_CLKCMU_PERIS_BUS_USER					0x0100
@@ -1207,6 +1220,8 @@ static const struct samsung_cmu_info fsys0a_cmu_info __initconst = {
 	.auto_clock_gate	= true,
 	.gate_dbg_offset	= EXYNOS9820_GATE_DBG_OFFSET,
 	.option_offset		= FSYS0A_CMU_FSYS0A_CONTROLLER_OPTION,
+	.pd_status		= EXYNOS9820_PMU_FSYS0A_STATUS,
+	.pd_on			= EXYNOS9820_PD_STATUS_ON,
 };
 
 /*
@@ -2634,6 +2649,8 @@ static const struct samsung_cmu_info dpu_cmu_info __initconst = {
 	.option_offset		= DPU_CMU_DPU_CONTROLLER_OPTION,
 	.drcg_offset		= EXYNOS9820_DRCG_EN_OFFSET,
 	.memclk_offset		= EXYNOS9820_MEMCLK_OFFSET,
+	.pd_status		= EXYNOS9820_PMU_DPU_STATUS,
+	.pd_on			= EXYNOS9820_PD_STATUS_ON,
 };
 
 /*
