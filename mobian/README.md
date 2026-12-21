@@ -49,7 +49,7 @@ paths are absolute: adjust them before using it elsewhere.
 Kernel
 ======
 
-`kernel.config` is the configuration the phone runs. Modules install to `/lib/modules/7.2.15-s10e-3`.
+`kernel.config` is the configuration the phone runs. Modules install to `/lib/modules/7.2.15-s10e-4`.
 
 Services and configuration
 ==========================

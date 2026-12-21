@@ -30,6 +30,12 @@ what that release's build took from it:
   limit for load spikes); `mobian/kernel.config` is that kernel's configuration. The S10 and S10+ panel and DECON
   commits after it are the source of the two display modules the package adds for those phones, built against
   that kernel as external modules (`make -C <build> M=<dir> LOCALVERSION=`).
+- Branch `s10e-4-final`: kernel release `7.2.15-s10e-4`, the last 7.2.15 kernel for the S10e, S10 and S10+ (built
+  2026-12-22, not in a release yet). It is `s10e-3-thermal1` with ABOX's CMU_AUD option restored at every power-up
+  (AUD powers off again in a sleep), CMU_DPU's and CMU_FSYS0A's registers saved and restored across the SoC sleep
+  only while their power domain is on (the SError at the first resume from it; not yet tested on the phone), the
+  MFC encoder's three fixes (H.264/HEVC encoding), the S10 and S10+ panel built in-tree with the rest, and ISO 9660
+  with Joliet and zisofs as a module; `mobian/kernel.config` is its configuration.
 
 New in this version
 ===================
@@ -125,8 +131,8 @@ make ARCH=arm64 LLVM=1 LOCALVERSION= olddefconfig      # starting from mobian/ke
 make ARCH=arm64 LLVM=1 LOCALVERSION= Image modules
 ```
 
-The kernel release is `7.2.15-s10e-3` (`7.2.15-s10e-2` on `main`). Pass `LOCALVERSION=` to every make, or it gains
-a `+`.
+The kernel release is `7.2.15-s10e-4` (`7.2.15-s10e-3` on `s10e-3-thermal1`, `7.2.15-s10e-2` on `main`). Pass
+`LOCALVERSION=` to every make, or it gains a `+`.
 
 Changes for the Galaxy S10e
 ===========================
