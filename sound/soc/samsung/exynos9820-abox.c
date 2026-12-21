@@ -132,8 +132,18 @@
 /* PMU: AUD pads are held in retention after the domain powers on */
 #define PMU_PAD_RETENTION_AUD		0x1920
 #define PMU_PAD_RETENTION_RELEASE	BIT(11)
-/* s10e-arm-reset's mark: a crash from here on resets into U-Boot, not upload mode */
+/*
+ * The reset marks INFORM3 holds while Linux runs; with either, a crash
+ * restarts the phone instead of landing in upload mode. 0x12345670 is S-Boot's
+ * normal boot (U-Boot in BOOT): U-Boot's s10e_normal writes it at every boot,
+ * and s10e-inform writes it at boot and every 5 min since 2026-12-19.
+ * 0x12345674 is recovery, s10e-arm-reset's older mark from when U-Boot sat in
+ * the recovery partition. Accepting only 0x12345674 turned the CMU_AUD read
+ * below off once s10e-inform ran before this probe: from then on every AUD
+ * power-off failed ("AUD disable failed" at every sleep).
+ */
 #define PMU_INFORM3			0x080c
+#define PMU_INFORM3_NORMAL		0x12345670
 #define PMU_INFORM3_ARMED		0x12345674
 
 /*
@@ -147,6 +157,10 @@
  * next power-off never finished (STATES stuck at 0x15, "AUD disable failed":
  * only the first power-off of a boot ever worked), and a system sleep left the
  * block unreachable (2026-11-08). 0xf1000000, a guess, locked the SoC up once.
+ * When the probe cannot read S-Boot's option (no reset mark, or the domain was
+ * power-cycled before it), the option goes back as S-Boot's own value, which
+ * every boot read from 2026-12-17 to 12-19 (the Q-channels read the same before
+ * and after a power cycle).
  */
 static const u16 cmu_aud_qch[] = {
 	0x3000, 0x3004, 0x3008, 0x300c, 0x3020, 0x3024, 0x3028, 0x302c,
@@ -155,6 +169,7 @@ static const u16 cmu_aud_qch[] = {
 	0x3074, 0x0850,
 };
 #define CMU_CONTROLLER_OPTION		0x0800
+#define CMU_CONTROLLER_OPTION_SBOOT	0xf0000000
 
 #define ABOX_UAIF_MIC			0	/* UAIF0: I2S to the codec AIF1 */
 #define ABOX_UAIF_SPK			1	/* UAIF1: the amp TDM bus */
@@ -372,6 +387,7 @@ struct abox {
 
 	/* cmu_aud_qch as S-Boot left them, if they could be read (abox_probe) */
 	u32 qch_boot[ARRAY_SIZE(cmu_aud_qch)];
+	/* CONTROLLER_OPTION for every power-up: S-Boot's, read or known */
 	u32 option_boot;
 	bool qch_saved;
 	bool qch_logged;
@@ -554,8 +570,8 @@ static int abox_cmu_init(struct abox *abox)
 		}
 		for (i = 0; i < ARRAY_SIZE(cmu_aud_qch); i++)
 			writel(abox->qch_boot[i], abox->cmu + cmu_aud_qch[i]);
-		writel(abox->option_boot, abox->cmu + CMU_CONTROLLER_OPTION);
 	}
+	writel(abox->option_boot, abox->cmu + CMU_CONTROLLER_OPTION);
 	return 0;
 }
 
@@ -3181,21 +3197,31 @@ static int abox_probe(struct platform_device *pdev)
 	/*
 	 * CMU_AUD as S-Boot left it, the one read before the first power cycle
 	 * (stock reads the same registers at that point, pmucal_local_disable);
-	 * only with the reset mark set, so a fault cannot land in upload mode.
+	 * only with a reset mark set, so a fault cannot land in upload mode.
+	 * Without one, or if the option reads 0 (the domain was power-cycled
+	 * before this probe), every power-up writes S-Boot's known option.
 	 */
+	abox->option_boot = CMU_CONTROLLER_OPTION_SBOOT;
 	{
 		unsigned int inform3 = 0;
+		u32 option;
 		int i;
 
 		regmap_read(abox->pmu, PMU_INFORM3, &inform3);
-		if (inform3 == PMU_INFORM3_ARMED) {
+		if (inform3 == PMU_INFORM3_NORMAL || inform3 == PMU_INFORM3_ARMED) {
 			for (i = 0; i < ARRAY_SIZE(cmu_aud_qch); i++)
 				abox->qch_boot[i] = readl(abox->cmu + cmu_aud_qch[i]);
-			abox->option_boot = readl(abox->cmu + CMU_CONTROLLER_OPTION);
+			option = readl(abox->cmu + CMU_CONTROLLER_OPTION);
 			abox->qch_saved = true;
 			abox_log_cmu(abox, "CMU_AUD as S-Boot left it");
+			if (option)
+				abox->option_boot = option;
+			else
+				dev_warn(dev, "CMU_AUD option reads 0 (power-cycled before the probe): 0x%08x at every power-up\n",
+					 abox->option_boot);
 		} else {
-			dev_warn(dev, "reset mark not set yet: CMU_AUD Q-channels not saved\n");
+			dev_warn(dev, "INFORM3 0x%08x is no reset mark: CMU_AUD Q-channels not read, option 0x%08x at every power-up\n",
+				 inform3, abox->option_boot);
 		}
 	}
 
