@@ -22,6 +22,7 @@
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/slab.h>
 #include <linux/usb/max77705-dp.h>
 #include <linux/workqueue.h>
 #include <sound/dmaengine_pcm.h>
@@ -50,6 +51,7 @@
 #define SST1_NAUD_SFR			0x5068
 #define SST1_AUDIO_CONTROL		0x5800
 #define  DMA_REQ_GEN_EN			BIT(30)
+#define  AUD_DMA_IF_MODE_CONFIG		BIT(25)		/* 1 at reset: then no DMA request is ever raised */
 #define  DMA_BURST_SEL			GENMASK(20, 18)
 #define  AUDIO_BIT_MAPPING		GENMASK(17, 16)
 #define  PCM_SIZE			GENMASK(14, 13)
@@ -58,7 +60,9 @@
 #define  AUDIO_EN			BIT(0)
 #define SST1_AUDIO_MASTER_TIMING_GEN	0x5808
 #define  AUDIO_MASTER_TIME_GEN		BIT(0)
-#define SST1_AUDIO_DMA_REQUEST		0x580c
+#define SST1_AUDIO_DMA_REQUEST		0x580c	/* stock's SST1_AUDIO_DMA_REQUEST_LATENCY_CONFIG */
+#define  AUD_DMA_FORCE_REQ_VAL		BIT(17)
+#define  AUD_DMA_FORCE_REQ_SEL		BIT(16)
 #define SST1_AUDIO_FIFO			0x5818
 #define SST1_AUDIO_BIST_CONTROL		0x5830
 #define  SIN_AMPL			GENMASK(7, 4)
@@ -184,6 +188,7 @@ static void dpa_start(unsigned int rate, unsigned int ch, unsigned int pcm_size,
 		  FIELD_PREP(CS_CH_NUM, ch) | FIELD_PREP(CS_SOURCE_NUM, ch);
 	u32 cs1 = pcm_size == PCM_24 ? FIELD_PREP(CS_WORD_LENGTH, 5) | CS_WORD_MAX :
 		  FIELD_PREP(CS_WORD_LENGTH, pcm_size == PCM_20 ? 5 : 1);
+	u32 old;
 
 	/*
 	 * Asynchronous: Maud/Naud = 512 fs / the link's symbol clock (stock's audio_async_m_n, computed), and the
@@ -193,9 +198,16 @@ static void dpa_start(unsigned int rate, unsigned int ch, unsigned int pcm_size,
 	writel(DIV_ROUND_CLOSEST_ULL(512ULL * rate * 32768, link_khz * 1000ULL), dpa_regs + SST1_MAUD_SFR);
 	writel(32768, dpa_regs + SST1_NAUD_SFR);
 	dpa_update(SST1_FUNCTION_EN, SST1_AUDIO_FUNC_EN, SST1_AUDIO_FUNC_EN);
-	dpa_update(SST1_AUDIO_CONTROL, DMA_BURST_SEL | PCM_SIZE | AUDIO_BIT_MAPPING,
+	/*
+	 * AUD_DMA_IF_MODE_CONFIG is 1 at reset and stock never touches it, yet with it set the controller raises no
+	 * DMA request: the PL330 moved the first two periods, the FIFO ran dry (AFIFO_UNDER) and request 28 never
+	 * came again (11-26; the S20's exynos990-dp-audio found and fixed the same an hour before). Cleared here.
+	 */
+	old = readl(dpa_regs + SST1_AUDIO_CONTROL);
+	dpa_update(SST1_AUDIO_CONTROL, AUD_DMA_IF_MODE_CONFIG | DMA_BURST_SEL | PCM_SIZE | AUDIO_BIT_MAPPING,
 		   FIELD_PREP(DMA_BURST_SEL, burst - 1) | FIELD_PREP(PCM_SIZE, pcm_size) |
 		   FIELD_PREP(AUDIO_BIT_MAPPING, mapping));
+	pr_info_once("s10e-dp-audio: SST1_AUDIO_CONTROL %#x -> %#x\n", old, readl(dpa_regs + SST1_AUDIO_CONTROL));
 	dpa_update(SST1_AUDIO_BUFFER_CONTROL, MASTER_AUDIO_CH_COUNT, FIELD_PREP(MASTER_AUDIO_CH_COUNT, ch - 1));
 	dpa_update(SST1_MAIN_FIFO_CONTROL, CLEAR_AUDIO_FIFO, 0);
 	dpa_update(SST1_FUNCTION_EN, SST1_AUDIO_FIFO_FUNC_EN, SST1_AUDIO_FIFO_FUNC_EN);
@@ -327,8 +339,18 @@ static int dpa_trigger(struct snd_pcm_substream *substream, int cmd, struct snd_
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
 		if (!live)
 			return -EIO;
+		/*
+		 * Stock's displayport_reg_set_dma_force_req_low() around the start: the request held low for a moment
+		 * drops a handshake an earlier stream left half done (the S20 saw REQ and ACK both set in 0x580c while
+		 * the PL330 waited on request 28 for good; this pulse got it going).
+		 */
+		dpa_update(SST1_AUDIO_DMA_REQUEST, AUD_DMA_FORCE_REQ_SEL | AUD_DMA_FORCE_REQ_VAL, AUD_DMA_FORCE_REQ_SEL);
 		dpa_update(SST1_AUDIO_MASTER_TIMING_GEN, AUDIO_MASTER_TIME_GEN, AUDIO_MASTER_TIME_GEN);
 		dpa_update(SST1_AUDIO_CONTROL, DMA_REQ_GEN_EN, DMA_REQ_GEN_EN);
+		udelay(100);
+		dpa_update(SST1_AUDIO_DMA_REQUEST, AUD_DMA_FORCE_REQ_SEL | AUD_DMA_FORCE_REQ_VAL, 0);
+		pr_info_once("s10e-dp-audio: start: SST1_AUDIO_CONTROL %#x, DMA_REQUEST %#x\n",
+			     readl(dpa_regs + SST1_AUDIO_CONTROL), readl(dpa_regs + SST1_AUDIO_DMA_REQUEST));
 		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
@@ -426,7 +448,14 @@ static const struct snd_soc_dai_ops dpa_dai_ops = {
 #define DPA_RATES	(SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 | SNDRV_PCM_RATE_48000 | \
 			 SNDRV_PCM_RATE_88200 | SNDRV_PCM_RATE_96000 | SNDRV_PCM_RATE_176400 | \
 			 SNDRV_PCM_RATE_192000)
-#define DPA_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE)
+/*
+ * 16-bit only for now. S24 (a 32-bit container, MAPPING_NORMAL, DMA bursts of two words) wedges the DMA handshake
+ * a few periods in: 0x580c reads AUD_DMA_REQ_STATUS and AUD_DMA_ACK_STATUS both set, the PL330 waits on request 28
+ * for good, the FIFO runs dry (AFIFO_UNDER) and playback stalls. S16 (PACKED2, bursts of one word) plays through
+ * (11-26, heard on the TV). PipeWire picks the deepest format offered, so S24 stays out until the burst-2 case is
+ * understood.
+ */
+#define DPA_FORMATS	SNDRV_PCM_FMTBIT_S16_LE
 
 static struct snd_soc_dai_driver dpa_dai = {
 	.name = "s10e-dp-audio",
@@ -577,13 +606,73 @@ static void dpa_teardown(void)
 	dpa_ovcs = -1;
 }
 
+/*
+ * The overlay names CMU_BUSC by a bare phandle number (U-Boot's DT has no __symbols__ to resolve a label), and a
+ * rebuilt DT renumbers its phandles: on 11-26 0x9f, the number the overlay was written with, had become the IOMMU at
+ * 0x188b0000 and CMU_BUSC was 0xa7, so of_clk_get gave -EINVAL and the card never loaded. So the number in the
+ * overlay is a placeholder: a copy of the overlay gets the live CMU_BUSC's phandle, found by its compatible, in each
+ * of its clock references (a placeholder cell followed by one of the clock ids). Anything unexpected (no CMU_BUSC,
+ * or not exactly the five references the overlay has) refuses the load rather than guess.
+ */
+#define DPA_BUSC_PLACEHOLDER	0x9f
+#define DPA_BUSC_CLOCK_REFS	5	/* PDMA0's apb_pclk, and the audio node's four gates */
+
+static void *dpa_dtbo_for_live_tree(void)
+{
+	static const u32 ids[] = { 67, 69, 70, 91 };	/* PDMA0_ACLK, QE_PDMA0 ACLK/PCLK, VGEN_PDMA0 */
+	struct device_node *busc;
+	__be32 *cell, *end;
+	phandle ph;
+	void *fdt;
+	int i, n = 0;
+
+	busc = of_find_compatible_node(NULL, NULL, "samsung,exynos9820-cmu-busc");
+	ph = busc ? busc->phandle : 0;
+	of_node_put(busc);
+	if (!ph) {
+		pr_err("s10e-dp-audio: no CMU_BUSC (samsung,exynos9820-cmu-busc) with a phandle in the DT\n");
+		return ERR_PTR(-ENODEV);
+	}
+	fdt = kmemdup(dp_audio_dtbo, dp_audio_dtbo_len, GFP_KERNEL);
+	if (!fdt)
+		return ERR_PTR(-ENOMEM);
+	/* the blob is 8-byte aligned and its property values sit on 4-byte cells */
+	end = (__be32 *)fdt + dp_audio_dtbo_len / 4 - 1;
+	for (cell = fdt; cell < end; cell++) {
+		if (be32_to_cpu(cell[0]) != DPA_BUSC_PLACEHOLDER)
+			continue;
+		for (i = 0; i < ARRAY_SIZE(ids); i++)
+			if (be32_to_cpu(cell[1]) == ids[i])
+				break;
+		if (i == ARRAY_SIZE(ids))
+			continue;
+		cell[0] = cpu_to_be32(ph);
+		n++;
+	}
+	if (n != DPA_BUSC_CLOCK_REFS) {
+		pr_err("s10e-dp-audio: %d CMU_BUSC clock references in the overlay, not %d\n", n, DPA_BUSC_CLOCK_REFS);
+		kfree(fdt);
+		return ERR_PTR(-EINVAL);
+	}
+	pr_info("s10e-dp-audio: CMU_BUSC is phandle %#x\n", ph);
+	return fdt;
+}
+
 /* PDMA0 by overlay, its gates on before anything reads it, then the PL330 and our device */
 static int dpa_setup_card(void)
 {
 	struct device_node *audio;
+	void *fdt;
 	int i, ret;
 
-	ret = of_overlay_fdt_apply(dp_audio_dtbo, dp_audio_dtbo_len, &dpa_ovcs, NULL);
+	fdt = dpa_dtbo_for_live_tree();
+	if (IS_ERR(fdt)) {
+		dpa_ovcs = -1;
+		return PTR_ERR(fdt);
+	}
+	/* of_overlay_fdt_apply keeps its own copy of the blob */
+	ret = of_overlay_fdt_apply(fdt, dp_audio_dtbo_len, &dpa_ovcs, NULL);
+	kfree(fdt);
 	if (ret) {
 		pr_err("s10e-dp-audio: overlay: %d\n", ret);
 		dpa_ovcs = -1;
