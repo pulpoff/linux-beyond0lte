@@ -240,20 +240,23 @@ static void lpm_restore(void)
 		pmu_write(lpm_regs[i], lpm_saved[i]);
 }
 
-/* EARLY_WAKEUP_DPU_CTRL/DEST in CMU_TOP's space: stock's exit writes what pmucal_lpm_init set (CTRL bit 0, DEST
- * 0x0f001048), which Linux never set here, so what S-Boot left goes back */
-static u32 dpu_saved[2];
+/*
+ * EARLY_WAKEUP_DPU_CTRL/DEST in CMU_TOP's space, as stock has them: pmucal_lpm_init sets CTRL bit 0 and DEST
+ * 0x0f001048 at boot, and exit_sleep and earlywkup_sleep write them again. S-Boot leaves 0/0, and with 0/0 the
+ * DPU's CMU (0x19000000) cannot be reached after a SoC sleep although its domain reads on: the clock driver's
+ * write-back of it at syscore resume took an SError (samsung_clk_resume+0x60, CMU_DPU+0x2000), a read of it at
+ * noirq a synchronous external abort (2026-12-22, tests D and #final2). Set by hand from user space before each
+ * sleep, the same kernel slept 3 times in 3, CMU_DPU's 66 registers read back unchanged (2026-12-22, test E).
+ * Set here at init, before every arming and at both exits.
+ */
+#define CMU_TOP_EARLY_WAKEUP_DPU_CTRL	0x0884
+#define CMU_TOP_EARLY_WAKEUP_DPU_DEST	0x08a0
+#define EARLY_WAKEUP_DPU_DEST		0x0f001048
 
-static void early_wakeup_dpu_save(void)
+static void early_wakeup_dpu_set(void)
 {
-	dpu_saved[0] = readl_relaxed(ctx.cmu_top + 0x0884);
-	dpu_saved[1] = readl_relaxed(ctx.cmu_top + 0x08a0);
-}
-
-static void early_wakeup_dpu_restore(void)
-{
-	writel_relaxed(dpu_saved[0], ctx.cmu_top + 0x0884);
-	writel_relaxed(dpu_saved[1], ctx.cmu_top + 0x08a0);
+	rmw(ctx.cmu_top, CMU_TOP_EARLY_WAKEUP_DPU_CTRL, BIT(0), BIT(0));
+	writel_relaxed(EARLY_WAKEUP_DPU_DEST, ctx.cmu_top + CMU_TOP_EARLY_WAKEUP_DPU_DEST);
 }
 
 /* ---- the stock sequences (flexpmu_cal_system_exynos9820.h) ---- */
@@ -301,14 +304,16 @@ static u32 pads_held;
 static DEFINE_SPINLOCK(pads_lock);
 
 /* exit_sleep (54 entries) after a real sleep. Left out for now: the sysregs' DRCG_EN/MEMCLK and the UFS links'
- * UFSP DRCG (dynamic clock gating enables, rows 21-44), which reach blocks that may still be unclocked here. */
+ * UFSP DRCG (dynamic clock gating enables, rows 21-44), which reach blocks that may still be unclocked here. Like
+ * the rest of pmucal_lpm_init (HCHGEN, CLKDIV2PH, SHORTSTOP, the DPU DMA's dynamic gating), never set here, they
+ * only gate clocks: without them a block is clocked more, never less. */
 static void exit_sleep(void)
 {
 	disarm();
 	intr_clear_pend(2, BIT(0));
 	pmu_rmw(PMU_CLUSTER0_CPU0_INT_EN, BIT(3), 0);
 	qch_restore();
-	early_wakeup_dpu_restore();
+	early_wakeup_dpu_set();
 	pads_held = TOP_OUT_PADS;
 }
 
@@ -319,7 +324,7 @@ static void exit_early(void)
 	intr_clear_pend(1, BIT(0));
 	pmu_rmw(PMU_CLUSTER0_CPU0_INT_EN, BIT(3), 0);
 	qch_restore();
-	early_wakeup_dpu_restore();
+	early_wakeup_dpu_set();
 	pmu_rmw(PMU_SYSTEM_CTRL, BIT(14), 0);
 	intr_clear_pend(4, BIT(0));
 }
@@ -396,7 +401,7 @@ static int sleep_enter(suspend_state_t state)
 	}
 
 	lpm_sleep();
-	early_wakeup_dpu_save();
+	early_wakeup_dpu_set();
 	arm_wakeup();
 	pmu_write(PMU_CPU_INFORM0, CPU_INFORM_SLEEP);
 	enter_sleep();
@@ -540,8 +545,9 @@ static int regs_show(struct seq_file *s, void *unused)
 	seq_printf(s, "QCH CPUCL0 SCLK %x, CORE", readl_relaxed(ctx.cmu_cpucl0 + 0x30b4) & 7);
 	for (int i = 0; i < ARRAY_SIZE(core_qch); i++)
 		seq_printf(s, " %x", readl_relaxed(ctx.cmu_core + core_qch[i]) & 7);
-	seq_printf(s, "\nEARLY_WAKEUP_DPU CTRL %08x DEST %08x", readl_relaxed(ctx.cmu_top + 0x0884),
-		   readl_relaxed(ctx.cmu_top + 0x08a0));
+	seq_printf(s, "\nEARLY_WAKEUP_DPU CTRL %08x DEST %08x",
+		   readl_relaxed(ctx.cmu_top + CMU_TOP_EARLY_WAKEUP_DPU_CTRL),
+		   readl_relaxed(ctx.cmu_top + CMU_TOP_EARLY_WAKEUP_DPU_DEST));
 	seq_printf(s, "\nflexpmu: early wake-ups %u, APSOC down %u, MIF down %u, MIF held by %02x\n",
 		   flexpmu_read(FLEXPMU_EARLY_WAKEUP), flexpmu_read(FLEXPMU_APSOC_DOWN),
 		   flexpmu_read(FLEXPMU_MIF_DOWN), (flexpmu_read(FLEXPMU_MIF_REQUEST) >> 16) & 0xff);
@@ -602,6 +608,11 @@ static int __init exynos9820_sleep_init(void)
 	ctx.flexpmu = map(FLEXPMU_DBG_BASE, FLEXPMU_DBG_SIZE);
 	if (!ctx.intr || !ctx.cmu_cpucl0 || !ctx.cmu_core || !ctx.cmu_top)
 		return -ENOMEM;
+
+	pr_info("exynos9820-sleep: EARLY_WAKEUP_DPU CTRL %08x DEST %08x, set\n",
+		readl_relaxed(ctx.cmu_top + CMU_TOP_EARLY_WAKEUP_DPU_CTRL),
+		readl_relaxed(ctx.cmu_top + CMU_TOP_EARLY_WAKEUP_DPU_DEST));
+	early_wakeup_dpu_set();
 
 	dir = debugfs_create_dir("exynos9820-sleep", NULL);
 	debugfs_create_file("regs", 0400, dir, NULL, &regs_fops);
