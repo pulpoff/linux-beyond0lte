@@ -690,11 +690,95 @@ static const struct v4l2_subdev_internal_ops s5k3p9_internal_ops = {
 static uint probe_hold_ms;
 module_param(probe_hold_ms, uint, 0644);
 
+/*
+ * A sensor that does not answer at probe gets more tries, each after a full
+ * power cycle (rails off, reset held), and then its probe is deferred a few
+ * times, so the driver core retries it later in the boot. The first try after
+ * a cold start of the camera PMICs can miss a rail that the next one gets.
+ */
+static uint probe_tries = 3;
+module_param(probe_tries, uint, 0644);
+MODULE_PARM_DESC(probe_tries, "ID reads at probe, each after a full power cycle");
+
+static uint probe_defers = 5;
+module_param(probe_defers, uint, 0644);
+MODULE_PARM_DESC(probe_defers, "times a silent sensor's probe is deferred, to be retried later, before it fails");
+
+static const unsigned int s5k_off_ms[] = { 20, 100, 300 };
+
+static DEFINE_MUTEX(s5k_defer_lock);
+static struct {
+	int bus;
+	u16 addr;
+	unsigned int n;		/* deferrals so far; 0 = a free slot */
+} s5k_defer[4];
+
+/* counts a deferral for this client; false once it has had probe_defers of them */
+static bool s5k3p9_defer_again(struct i2c_client *client, unsigned int *n)
+{
+	bool again = false;
+	int i;
+
+	if (!probe_defers)
+		return false;
+	mutex_lock(&s5k_defer_lock);
+	for (i = 0; i < ARRAY_SIZE(s5k_defer); i++) {
+		if (s5k_defer[i].n && (s5k_defer[i].bus != client->adapter->nr ||
+				       s5k_defer[i].addr != client->addr))
+			continue;
+		s5k_defer[i].bus = client->adapter->nr;
+		s5k_defer[i].addr = client->addr;
+		if (s5k_defer[i].n < probe_defers) {
+			s5k_defer[i].n++;
+			again = true;
+		}
+		*n = s5k_defer[i].n;
+		break;
+	}
+	mutex_unlock(&s5k_defer_lock);
+	return again;
+}
+
+/* power on and read the ID, up to probe_tries times with a power cycle between */
+static int s5k3p9_identify(struct s5k3p9 *s, u16 *model, u16 *rev)
+{
+	struct device *dev = &s->client->dev;
+	unsigned int tries = max(probe_tries, 1U);
+	unsigned int t;
+	int ret = 0;
+
+	for (t = 0; t < tries; t++) {
+		if (t) {
+			unsigned int off = s5k_off_ms[min_t(unsigned int, t - 1, ARRAY_SIZE(s5k_off_ms) - 1)];
+
+			msleep(off);
+		}
+		ret = s5k3p9_power_on(s);
+		if (ret)
+			return dev_err_probe(dev, ret, "power on\n");
+		ret = s5k3p9_read16(s, S5K3P9_REG_MODEL_ID, model);
+		if (!ret)
+			ret = s5k3p9_read16(s, S5K3P9_REG_REVISION, rev);
+		if (ret && probe_hold_ms && t == tries - 1) {
+			dev_info(dev, "no answer: holding power %u ms\n", probe_hold_ms);
+			msleep(probe_hold_ms);
+		}
+		s5k3p9_power_off(s);
+		if (!ret) {
+			if (t)
+				dev_info(dev, "answered at try %u of %u\n", t + 1, tries);
+			return 0;
+		}
+	}
+	return ret;
+}
+
 static int s5k3p9_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct s5k3p9 *s;
 	u16 model = 0, rev = 0;
+	unsigned int n;
 	int i, ret;
 
 	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
@@ -722,17 +806,12 @@ static int s5k3p9_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "supplies\n");
 
-	ret = s5k3p9_power_on(s);
-	if (ret)
-		return dev_err_probe(dev, ret, "power on\n");
-	ret = s5k3p9_read16(s, S5K3P9_REG_MODEL_ID, &model);
-	if (!ret)
-		ret = s5k3p9_read16(s, S5K3P9_REG_REVISION, &rev);
-	if (ret && probe_hold_ms) {
-		dev_info(dev, "no answer: holding power %u ms\n", probe_hold_ms);
-		msleep(probe_hold_ms);
+	ret = s5k3p9_identify(s, &model, &rev);
+	if (ret == -ENXIO && s5k3p9_defer_again(client, &n)) {
+		dev_info(dev, "no answer at %#x, retried later (%u of %u)\n", client->addr, n,
+			 probe_defers);
+		return -EPROBE_DEFER;
 	}
-	s5k3p9_power_off(s);
 	if (ret)
 		return dev_err_probe(dev, ret, "no answer at %#x\n", client->addr);
 	dev_info(dev, "model %#06x revision %#06x, mclk %lu Hz\n", model, rev,
