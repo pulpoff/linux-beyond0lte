@@ -6,6 +6,18 @@
  *
  * Rails without a node under "regulators" get no constraints, so the core
  * never switches them; the always-on grip sensor rail stays as S-Boot left it.
+ *
+ * Bits 7:6 of a buck's CTRL1 are Samsung's opmode: 00 off, 01 on only while
+ * the PMIC's PWREN input is high, 10 low power, 11 on. The chip powers up in
+ * 01, which on the S10e delivers nothing, and S-Boot does not change it. Only
+ * 11 counts as on here, so the first enable after such a cold start writes it.
+ *
+ * Stock's DT keeps BUCK1 (1.3 V) and the buck-boost always on. Nothing in
+ * Linux uses them by name, but the main camera (the S5K2L4, whose rails are
+ * all on the S2MPB03) does not answer while they sit in 01: a kernel with
+ * stock's DT (Lineage recovery) sets them, and they then survive warm resets
+ * until the next cold start. With no DT node for them, this driver sets them
+ * as stock does (stock_rails=0 leaves them alone).
  */
 
 #include <linux/i2c.h>
@@ -14,6 +26,7 @@
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/regulator/machine.h>
 #include <linux/regulator/of_regulator.h>
 
 #define S2MPB02_REG_ID		0x00
@@ -94,6 +107,7 @@ static const struct regulator_ops s2mpb02_buck_ops = {
 	.vsel_mask	= 0xff,						\
 	.enable_reg	= _ctrl1,					\
 	.enable_mask	= S2MPB02_BUCK_ENABLE,				\
+	.enable_val	= S2MPB02_BUCK_ENABLE,	/* 11; 01 is not on */	\
 	.enable_time	= _time,					\
 }
 
@@ -123,6 +137,46 @@ static const struct regmap_config s2mpb02_regmap = {
 	.max_register	= S2MPB02_REG_LDO_DSCH3,
 };
 
+/* stock's s2mpb02-buck1 and s2mpb02-bb nodes (exynos9820-beyond0lte_common.dtsi) */
+static const struct regulator_init_data s2mpb02_buck1_stock = {
+	.constraints = {
+		.name		= "S2MPB02_BUCK1",
+		.min_uV		= 1300000,
+		.max_uV		= 1300000,
+		.apply_uV	= true,
+		.always_on	= true,
+		.boot_on	= true,
+	},
+};
+
+static const struct regulator_init_data s2mpb02_bb1_stock = {
+	.constraints = {
+		.name		= "S2MPB02_BB",
+		.min_uV		= 2600000,
+		.max_uV		= 4000000,
+		.always_on	= true,
+		.boot_on	= true,
+	},
+};
+
+static bool stock_rails = true;
+module_param(stock_rails, bool, 0444);
+MODULE_PARM_DESC(stock_rails, "keep BUCK1 (1.3 V) and the buck-boost on, as stock's DT does, when the DT has no node for them (the main camera needs them)");
+
+/* BUCK1 and BB1 CTRL1/CTRL2, for the log: 0x58 0xc0 0x58 0x48 is the chip's power-on state */
+static void s2mpb02_log_rails(struct device *dev, struct regmap *regmap, const char *when)
+{
+	static const u8 regs[] = { S2MPB02_REG_B1CTRL1, S2MPB02_REG_B1CTRL2,
+				   S2MPB02_REG_BB1CTRL1, S2MPB02_REG_BB1CTRL2 };
+	unsigned int v[ARRAY_SIZE(regs)];
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		if (regmap_read(regmap, regs[i], &v[i]))
+			return;
+	dev_info(dev, "BUCK1 %#04x %#04x, BB1 %#04x %#04x %s\n", v[0], v[1], v[2], v[3], when);
+}
+
 static int s2mpb02_probe(struct i2c_client *i2c)
 {
 	struct device *dev = &i2c->dev;
@@ -138,16 +192,26 @@ static int s2mpb02_probe(struct i2c_client *i2c)
 	if (ret)
 		return dev_err_probe(dev, ret, "no answer\n");
 	dev_info(dev, "S2MPB02 rev %#x\n", id);
+	s2mpb02_log_rails(dev, regmap, "as found");
 
 	cfg.regmap = regmap;
 	for (i = 0; i < S2MPB02_NUM; i++) {
 		struct regulator_dev *rdev;
+
+		/* a DT node, when there is one, wins over these */
+		cfg.init_data = NULL;
+		if (stock_rails && i == S2MPB02_BUCK1)
+			cfg.init_data = &s2mpb02_buck1_stock;
+		if (stock_rails && i == S2MPB02_BB1)
+			cfg.init_data = &s2mpb02_bb1_stock;
 
 		rdev = devm_regulator_register(dev, &s2mpb02_regulators[i], &cfg);
 		if (IS_ERR(rdev))
 			return dev_err_probe(dev, PTR_ERR(rdev), "%s\n",
 					     s2mpb02_regulators[i].name);
 	}
+	if (stock_rails)
+		s2mpb02_log_rails(dev, regmap, "now");
 	return devm_mfd_add_devices(dev, PLATFORM_DEVID_NONE, s2mpb02_cells,
 				    ARRAY_SIZE(s2mpb02_cells), NULL, 0, NULL);
 }
