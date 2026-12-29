@@ -128,6 +128,7 @@ error:
 	device_unlock(&dev->dev);
 	return rc;
 }
+EXPORT_SYMBOL_GPL(nfc_dev_up);
 
 /**
  * nfc_dev_down - turn off the NFC device
@@ -166,6 +167,7 @@ error:
 	device_unlock(&dev->dev);
 	return rc;
 }
+EXPORT_SYMBOL_GPL(nfc_dev_down);
 
 static int nfc_rfkill_set_block(void *data, bool blocked)
 {
@@ -232,6 +234,7 @@ error:
 	device_unlock(&dev->dev);
 	return rc;
 }
+EXPORT_SYMBOL_GPL(nfc_start_poll);
 
 /**
  * nfc_stop_poll - stop polling for nfc targets
@@ -264,6 +267,7 @@ error:
 	device_unlock(&dev->dev);
 	return rc;
 }
+EXPORT_SYMBOL_GPL(nfc_stop_poll);
 
 static struct nfc_target *nfc_find_target(struct nfc_dev *dev, u32 target_idx)
 {
@@ -1038,6 +1042,7 @@ struct nfc_dev *nfc_get_device(unsigned int idx)
 
 	return to_nfc_dev(d);
 }
+EXPORT_SYMBOL_GPL(nfc_get_device);
 
 /**
  * nfc_allocate_device - allocate a new nfc device
