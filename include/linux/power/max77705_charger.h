@@ -202,6 +202,8 @@ struct max77705_charger_data {
 	struct delayed_work	wcin_work;
 	int			wcin_ma;	/* WCIN limit the ramp is at */
 	struct power_supply	*psy_chg;
+	struct mutex		chg_lock;	/* what stops charging, and MODE's charger bit */
+	bool			inhibited;	/* by userspace: charge_behaviour */
 };
 
 #endif /* __MAX77705_CHARGER_H */
