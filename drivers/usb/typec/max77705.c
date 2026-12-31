@@ -170,6 +170,8 @@ enum max77705_ccistat {
 #define MAX77705_OP_GET_VDM_RESP	0x4b
 #define MAX77705_OP_ROLE_SWAP		0x37	/* max77705_send_role_swap_message() */
 #define MAX77705_ROLE_SWAP_DR		0x01
+#define MAX77705_ROLE_SWAP_PR		0x02
+#define MAX77705_PR_SWAP_TRIES		3
 
 /* GET_VDM_RESP selectors, max77705.h:589-596 */
 #define MAX77705_VDM_ID_IDENTITY	0x01
@@ -305,6 +307,7 @@ struct max77705_usbc {
 	struct delayed_work vbus_work;
 	struct delayed_work recover_work;
 	struct delayed_work dr_swap_work;
+	struct delayed_work pr_swap_work;
 	struct work_struct backoff_work;
 	struct notifier_block chg_nb;
 	atomic_t chg_events;		/* the charger's changes, counted by chg_nb */
@@ -347,6 +350,7 @@ struct max77705_usbc {
 	bool pd_contract;
 	enum typec_data_role data_role;
 	unsigned int dr_swap_tries;	/* asked a DP dock for the host role, per attach */
+	unsigned int pr_swap_tries;	/* asked a host to give the power, per attach */
 	u32 src_pdos[MAX77705_MAX_PDO];
 	unsigned int nr_src_pdos;
 	unsigned int sel_pos;
@@ -418,8 +422,9 @@ static bool max77705_usbc_cmd_allowed(struct max77705_usbc *u, u8 op,
 	case MAX77705_OP_SET_ALTMODE:
 		return len == 1 && data[0] == MAX77705_ALTMODE_SRC_VDM;
 	case MAX77705_OP_ROLE_SWAP:
-		/* the data role only: no PR_Swap, no manual role swap */
-		return len == 1 && data[0] == MAX77705_ROLE_SWAP_DR;
+		/* the PD swaps of the data or the power role: no manual role swap */
+		return len == 1 && (data[0] == MAX77705_ROLE_SWAP_DR ||
+				    data[0] == MAX77705_ROLE_SWAP_PR);
 	case MAX77705_OP_GET_VDM_RESP:
 		return len == 1 && data[0] >= MAX77705_VDM_ID_IDENTITY &&
 		       data[0] <= MAX77705_VDM_ID_DP_CONFIGURE;
@@ -760,8 +765,67 @@ static void max77705_usbc_dr_swap_work(struct work_struct *work)
 	queue_delayed_work(u->wq, &u->dr_swap_work, msecs_to_jiffies(3000));
 }
 
+/* the firmware runs the PD PR_Swap; CCStat reports the outcome */
+static int max77705_usbc_pr_swap(struct max77705_usbc *u)
+{
+	u8 mode = MAX77705_ROLE_SWAP_PR, res;
+
+	return max77705_usbc_cmd(u, MAX77705_OP_ROLE_SWAP, &mode, 1, &res, 1);
+}
+
+static int max77705_usbc_pr_set(struct typec_port *port, enum typec_role role)
+{
+	struct max77705_usbc *u = typec_get_drvdata(port);
+
+	guard(mutex)(&u->lock);
+	if (u->ccstat != MAX77705_CC_SINK && u->ccstat != MAX77705_CC_SOURCE)
+		return -ENOTCONN;
+	/* chosen by hand: not swapped back by itself while this partner stays */
+	u->pr_swap_tries = MAX77705_PR_SWAP_TRIES;
+	if ((role == TYPEC_SOURCE) == (u->ccstat == MAX77705_CC_SOURCE))
+		return 0;
+	return max77705_usbc_pr_swap(u);
+}
+
+/*
+ * Which of two dual-role ports gives the power is chance. A computer that came
+ * out as the sink takes over 1 A from the phone's battery for as long as the
+ * cable is in. It gives itself away by being the host while we are the source,
+ * which a phone, a stick or a headset is not. It is asked to give the power, as
+ * a charger would; one that refuses three times keeps things as they are.
+ */
+static void max77705_usbc_pr_swap_work(struct work_struct *work)
+{
+	struct max77705_usbc *u = container_of(to_delayed_work(work),
+					       struct max77705_usbc, pr_swap_work);
+
+	guard(mutex)(&u->lock);
+	if (u->halted || u->ccstat != MAX77705_CC_SOURCE ||
+	    u->data_role != TYPEC_DEVICE ||
+	    u->pr_swap_tries >= MAX77705_PR_SWAP_TRIES)
+		return;
+	u->pr_swap_tries++;
+	dev_info(u->dev, "giving power to a host: asking it to give instead (%u)\n",
+		 u->pr_swap_tries);
+	if (max77705_usbc_pr_swap(u))
+		dev_warn(u->dev, "PR_Swap request failed\n");
+	queue_delayed_work(u->wq, &u->pr_swap_work, msecs_to_jiffies(3000));
+}
+
+static void max77705_usbc_check_pr_swap(struct max77705_usbc *u)
+{
+	if (u->ccstat != MAX77705_CC_SOURCE || u->data_role != TYPEC_DEVICE)
+		return;
+
+	/* the source is the device only after a DR_Swap: the partner speaks PD */
+	typec_set_pwr_opmode(u->port, TYPEC_PWR_MODE_PD);
+	if (u->pr_swap_tries < MAX77705_PR_SWAP_TRIES)
+		queue_delayed_work(u->wq, &u->pr_swap_work, msecs_to_jiffies(1000));
+}
+
 static const struct typec_operations max77705_usbc_typec_ops = {
 	.dr_set = max77705_usbc_dr_set,
+	.pr_set = max77705_usbc_pr_set,
 };
 
 static void max77705_usbc_register_partner(struct max77705_usbc *u,
@@ -1246,6 +1310,8 @@ static void max77705_usbc_detach(struct max77705_usbc *u)
 	max77705_usbc_pd_reset(u);
 	max77705_usbc_dp_reset(u);
 	u->nr_requests = 0;
+	cancel_delayed_work(&u->pr_swap_work);
+	u->pr_swap_tries = 0;
 	u->ccstat = MAX77705_CC_NONE;
 	power_supply_changed(u->psy);
 }
@@ -1313,6 +1379,7 @@ static void max77705_usbc_update_cc(struct max77705_usbc *u, u8 cc_status0)
 			max77705_usbc_pd_reset(u);
 		}
 		max77705_usbc_vbus_source(u, 0);
+		max77705_usbc_check_pr_swap(u);
 		break;
 	case MAX77705_CC_AUDIO:
 	case MAX77705_CC_DEBUG:
@@ -1339,6 +1406,7 @@ static void max77705_usbc_update_data_role(struct max77705_usbc *u)
 
 	max77705_usbc_set_data_role(u, (pd_status1 & MAX77705_PD_DATAROLE_DFP) ?
 				    TYPEC_HOST : TYPEC_DEVICE);
+	max77705_usbc_check_pr_swap(u);
 }
 
 /* Sink PD */
@@ -2035,6 +2103,7 @@ static void max77705_usbc_teardown(void *data)
 	cancel_delayed_work_sync(&u->vbus_work);
 	cancel_delayed_work_sync(&u->recover_work);
 	cancel_delayed_work_sync(&u->dr_swap_work);
+	cancel_delayed_work_sync(&u->pr_swap_work);
 
 	mutex_lock(&u->lock);
 	if (u->ccstat != MAX77705_CC_NONE)
@@ -2074,6 +2143,7 @@ static int max77705_usbc_probe(struct i2c_client *client)
 	INIT_DELAYED_WORK(&u->vbus_work, max77705_usbc_vbus_work);
 	INIT_DELAYED_WORK(&u->recover_work, max77705_usbc_recover_work);
 	INIT_DELAYED_WORK(&u->dr_swap_work, max77705_usbc_dr_swap_work);
+	INIT_DELAYED_WORK(&u->pr_swap_work, max77705_usbc_pr_swap_work);
 	INIT_WORK(&u->backoff_work, max77705_usbc_backoff_work);
 	INIT_KFIFO(u->ev_fifo);
 
