@@ -75,3 +75,4 @@ obj-y				+= keba/
 obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_EXYNOS9820_CP)	+= exynos9820-cp.o
+obj-$(CONFIG_EXYNOS9820_NPU)	+= exynos9820-npu.o

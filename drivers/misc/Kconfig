@@ -663,4 +663,21 @@ config EXYNOS9820_CP
 	  verifies, releases the CP through the PMU and exposes the stock
 	  modem_v1 character devices to userspace.
 
+config EXYNOS9820_NPU
+	tristate "Exynos 9820 NPU: power, firmware and windows for user space"
+	depends on ARCH_EXYNOS && ARM64
+	depends on HAVE_ARM_SMCCC && EXYNOS_IOMMU && OF_DYNAMIC
+	depends on PM_GENERIC_DOMAINS
+	select FW_LOADER
+	help
+	  Powers up the neural processor of the Exynos 9820 (Galaxy S10e, S10
+	  and S10+), starts the firmware of its Cortex-M7 and gives user space
+	  /dev/npu0: the mailbox, the memories of the block and a buffer that
+	  the NPU sees through its IOMMU. The firmware is Samsung's NPU.bin; it
+	  is not part of the kernel and has to come from the phone's own
+	  software.
+
+	  As a module it is called exynos9820-npu. It cannot be unloaded, only
+	  a restart removes it. If unsure, say N.
+
 endmenu
