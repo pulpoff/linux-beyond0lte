@@ -99,10 +99,13 @@ static struct npu {
 	wait_queue_head_t wq;
 } npu;
 
-#define STEP(fmt, ...) do {				\
-	pr_info("npu: next: " fmt "\n", ##__VA_ARGS__);	\
-	if (step_ms)					\
-		msleep(step_ms);			\
+/* step_ms is for finding out where the phone stops: each step is said and waited for. Otherwise the log stays quiet, as
+ * the NPU goes on and off with every question */
+#define STEP(fmt, ...) do {					\
+	if (step_ms) {						\
+		pr_info("npu: next: " fmt "\n", ##__VA_ARGS__);	\
+		msleep(step_ms);				\
+	}							\
 } while (0)
 
 /* ---- power */
@@ -338,7 +341,7 @@ static void power_off(struct npu *n)
 		unmap_mapping_range(n->mapping, area[i].off, area[i].size, 1);
 	set_khz(n, KHZ_MIN);
 	pm_runtime_put_sync(n->dev);
-	pr_info("npu: off\n");
+	STEP("off");
 }
 
 /* ---- user space */
