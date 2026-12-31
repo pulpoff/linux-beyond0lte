@@ -160,6 +160,9 @@ Out-of-tree modules (`modules/`)
   carries it as an overlay: `build.sh` compiles `dp-audio.dtso` into `dp-audio-dtbo.h` and builds the module.
 * `s10e-mif-sleep`: the DRAM controller (MIF) at its lowest level while the phone sleeps (`sleep_mhz`, 421 by
   default), its old rate back on resume.
+* `s10e-wake-guard`: a deep sleep whose way down or up hangs ends in a restart after `guard_s` seconds (20 by default),
+  by the chip's own watchdog. `test_hang` hangs the next wake, to see it. s10e-sleepd keeps deep sleep on while it is
+  loaded, unless it hangs four times in a week.
 
 Build against the kernel with `make -C <build> M=$PWD LOCALVERSION=`.
 
