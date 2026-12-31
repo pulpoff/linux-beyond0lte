@@ -36,13 +36,13 @@
 
 static int stage = 4;
 module_param(stage, int, 0444);
-MODULE_PARM_DESC(stage, "1 look only, 2 +power, 3 +firmware, 4 +IOMMU and DMA pool");
+MODULE_PARM_DESC(stage, "1 look only, 2 +power, 3 +firmware, 4 +IOMMU and memory shared with user space");
 static int step_ms;
 module_param(step_ms, int, 0644);
 MODULE_PARM_DESC(step_ms, "pause after each announced step, so that the log leaves the phone before a hang");
-static int pool_mb = 64;
+static int pool_mb = 1520;
 module_param(pool_mb, int, 0444);
-MODULE_PARM_DESC(pool_mb, "memory shared with the NPU, 1 to 1520 MB, taken while the module is loaded");
+MODULE_PARM_DESC(pool_mb, "the most memory a program may share with the NPU, 1 to 1520 MB; taken when it asks, given back when it ends");
 static bool option = true;
 module_param(option, bool, 0644);
 MODULE_PARM_DESC(option, "set automatic gating and power management in the NPU's clock controllers");
@@ -351,10 +351,42 @@ static int npu_open(struct inode *i, struct file *f)
 	return nonseekable_open(i, f);
 }
 
+/* the memory a program shares with the NPU: once, and until it closes the device. With less than it asks for it gets
+ * an error, and no other program is killed for it */
+static int pool_take(struct npu *n, unsigned long bytes)
+{
+	size_t size = PAGE_ALIGN(bytes);
+	void *pool;
+
+	if (stage < 4)
+		return -ENXIO;
+	if (n->pool)
+		return -EBUSY;
+	if (!bytes || bytes > (unsigned long)clamp(pool_mb, 1, 1520) << 20)
+		return -ERANGE;
+	pool = dma_alloc_wc(n->dev, size, &n->pool_iova, GFP_KERNEL | __GFP_RETRY_MAYFAIL | __GFP_NOWARN);
+	if (!pool)
+		return -ENOMEM;
+	n->pool_size = size;
+	smp_store_release(&n->pool, pool);	/* npu_mmap() takes no lock */
+	return 0;
+}
+
+static void pool_drop(struct npu *n)
+{
+	if (!n->pool)
+		return;
+	dma_free_wc(n->dev, n->pool_size, n->pool, n->pool_iova);
+	n->pool = NULL;
+	n->pool_size = 0;
+	n->pool_iova = 0;
+}
+
 /* runs after the last mapping and the last call are gone, also when the user was killed */
 static int npu_release(struct inode *i, struct file *f)
 {
 	power_off(&npu);
+	pool_drop(&npu);		/* only now: without power nothing writes to it any more */
 	npu.mapping = NULL;
 	clear_bit_unlock(OPEN, &npu.flags);
 	return 0;
@@ -422,6 +454,9 @@ static long call(struct npu *n, unsigned int cmd, unsigned long arg)
 	case NPU_IOC_BOOT:
 		return m7_boot(n);
 
+	case NPU_IOC_POOL:
+		return pool_take(n, arg);
+
 	case NPU_IOC_WAIT:
 		if (copy_from_user(&u.w, p, sizeof(u.w)))
 			return -EFAULT;
@@ -472,6 +507,7 @@ static const struct vm_operations_struct reg_vm_ops = { .fault = dead_fault };
 static int npu_mmap(struct file *f, struct vm_area_struct *vma)
 {
 	struct npu *n = &npu;
+	void *pool = smp_load_acquire(&n->pool);
 	u64 off = (u64)vma->vm_pgoff << PAGE_SHIFT, len = vma->vm_end - vma->vm_start;
 	int i, ret = -EINVAL;
 
@@ -479,15 +515,15 @@ static int npu_mmap(struct file *f, struct vm_area_struct *vma)
 		return -EINVAL;
 	if (off >= NPU_MAP_CACHED && off < area[TCU].off) {	/* the same pages through the CPU's caches: user space cleans and invalidates (dc cvac, dc civac) */
 		off -= NPU_MAP_CACHED;
-		if (!n->pool || off > n->pool_size || len > n->pool_size - off)
+		if (!pool || off > n->pool_size || len > n->pool_size - off)
 			return -ENXIO;
 		vm_flags_set(vma, VM_DONTCOPY);
 		for (ret = 0; len && !ret; len -= PAGE_SIZE, off += PAGE_SIZE)
-			ret = remap_pfn_range(vma, vma->vm_end - len, vmalloc_to_pfn(n->pool + off), PAGE_SIZE, vma->vm_page_prot);
+			ret = remap_pfn_range(vma, vma->vm_end - len, vmalloc_to_pfn(pool + off), PAGE_SIZE, vma->vm_page_prot);
 		return ret;
 	}
 	if (off < area[TCU].off)	/* stays mapped without power: it is ordinary memory */
-		return n->pool ? dma_mmap_wc(n->dev, vma, n->pool, n->pool_iova, n->pool_size) : -ENXIO;
+		return pool ? dma_mmap_wc(n->dev, vma, pool, n->pool_iova, n->pool_size) : -ENXIO;
 	bool gather = off >= NPU_MAP_IDP_WC && off < NPU_MAP_IDP_WC + NPU_IDP_SIZE;	/* the engines' SRAM as ordinary memory: writes are bundled */
 
 	if (gather)
@@ -559,15 +595,10 @@ static int npu_probe(struct platform_device *pdev)
 	}
 	if (stage >= 4) {
 		/* the firmware takes addresses from 0x80000000 to 0xdfffffff; they are handed out from the top */
-		dev->bus_dma_limit = pool_mb > 512 ? 0xdfffffff : 0xbfffffff;
+		dev->bus_dma_limit = 0xdfffffff;
 		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 		if (ret)
 			return ret;
-		n->pool_size = (size_t)clamp(pool_mb, 1, 1520) << 20;
-		n->pool = dma_alloc_wc(dev, n->pool_size, &n->pool_iova, GFP_KERNEL);
-		if (!n->pool)
-			return -ENOMEM;
-		pr_info("npu: pool of %zu MB at NPU address %pad\n", n->pool_size >> 20, &n->pool_iova);
 	}
 	pm_runtime_enable(dev);
 	n->misc = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "npu0", .fops = &npu_fops, .parent = dev };
@@ -578,8 +609,6 @@ static int npu_probe(struct platform_device *pdev)
 	return 0;
 err_rpm:
 	pm_runtime_disable(dev);
-	if (n->pool)
-		dma_free_wc(dev, n->pool_size, n->pool, n->pool_iova);
 	return ret;
 }
 
@@ -591,9 +620,6 @@ static void npu_remove(struct platform_device *pdev)
 	misc_deregister(&n->misc);
 	power_off(n);
 	pm_runtime_disable(n->dev);
-	if (n->pool)
-		dma_free_wc(n->dev, n->pool_size, n->pool, n->pool_iova);
-	n->pool = NULL;
 	release_firmware(n->fw);
 	n->fw = NULL;
 }

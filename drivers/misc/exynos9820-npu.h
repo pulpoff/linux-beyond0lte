@@ -6,10 +6,10 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-#define NPU_ABI 1
+#define NPU_ABI 2		/* 2: the pool is taken with NPU_IOC_POOL, no longer when the module is loaded */
 
 /* mmap offsets. Everything but the pool can be mapped only while powered; those mappings die with the power (SIGBUS) */
-#define NPU_MAP_POOL 0x000000000UL	/* DMA pool, write-combined; the NPU sees it at npu_info.pool_iova */
+#define NPU_MAP_POOL 0x000000000UL	/* DMA pool, after NPU_IOC_POOL, write-combined; the NPU sees it at npu_info.pool_iova */
 #define NPU_MAP_CACHED 0x080000000UL	/* the pool again, cached: the caller keeps it coherent with dc cvac / dc civac */
 #define NPU_MAP_TCU  0x100000000UL	/* 0x80000: SRAM of the Cortex-M7, its address 0; mailbox header at the end */
 #define NPU_MAP_IDP  0x200000000UL	/* 0x100000: SRAM of the engines */
@@ -56,4 +56,5 @@ struct npu_event { __u32 response, report; };			/* read(): interrupt counts; re-
 #define NPU_IOC_SHUTDOWN _IO('N', 4)			/* stops the Cortex-M7, power stays */
 #define NPU_IOC_PEEK     _IOWR('N', 5, struct npu_reg)
 #define NPU_IOC_POKE     _IOW('N', 6, struct npu_reg)
+#define NPU_IOC_POOL     _IO('N', 7)			/* arg: bytes. Once; the pool goes back when the file is closed */
 #endif
