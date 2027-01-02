@@ -26,6 +26,7 @@
 #include <linux/panic_notifier.h>
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
+#include <linux/of.h>
 #include <linux/of_fdt.h>
 #include <linux/efi.h>
 #include <linux/psci.h>
@@ -152,6 +153,19 @@ static void __init smp_build_mpidr_hash(void)
 				  fs[3] - (bits[2] + bits[1] + bits[0]);
 	mpidr_hash.mask = mask;
 	mpidr_hash.bits = bits[3] + bits[2] + bits[1] + bits[0];
+	/*
+	 * Exynos 9820: the device tree numbers the CPUs as the PSCI firmware wants
+	 * them, 0 to 5, 0x100 and 0x101. The six cores with MPIDR_EL1.MT set read
+	 * that number in Aff1 (0x000, 0x100 ... 0x500), the other two read 0x100 and
+	 * 0x101. Hashed as they are with the mask of the device tree's numbers,
+	 * CPUs 0, 2 and 4 share one slot of sleep_save_stash and CPUs 1, 3, 5 and 6
+	 * another, and of two such CPUs that are down together the one that wakes
+	 * first resumes with the other's context. Samsung's kernel brings an MT
+	 * core's MPIDR_EL1 down by one level before hashing it; so does sleep.S here,
+	 * by this much.
+	 */
+	if (of_machine_is_compatible("samsung,exynos9820"))
+		mpidr_hash.mt_shift = MPIDR_LEVEL_BITS;
 	pr_debug("MPIDR hash: aff0[%u] aff1[%u] aff2[%u] aff3[%u] mask[%#llx] bits[%u]\n",
 		mpidr_hash.shift_aff[0],
 		mpidr_hash.shift_aff[1],

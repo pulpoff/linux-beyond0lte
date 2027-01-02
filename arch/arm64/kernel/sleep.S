@@ -78,6 +78,11 @@ SYM_FUNC_START(__cpu_suspend_enter)
 	ldr_l	x1, sleep_save_stash
 	mrs	x7, mpidr_el1
 	adr_l	x9, mpidr_hash
+	/* the CPU number of an MT core where the firmware counts in Aff1 */
+	ldr	w11, [x9, #MPIDR_HASH_MT_SHIFT]
+	tbz	x7, #MPIDR_MT_BIT, 0f
+	lsr	x7, x7, x11
+0:
 	ldr	x10, [x9, #MPIDR_HASH_MASK]
 	/*
 	 * Following code relies on the struct mpidr_hash
@@ -119,6 +124,12 @@ SYM_FUNC_START(_cpu_resume)
 
 	mrs	x1, mpidr_el1
 	adr_l	x8, mpidr_hash		// x8 = struct mpidr_hash virt address
+
+	/* as in __cpu_suspend_enter: what this core was hashed as on its way down */
+	ldr	w9, [x8, #MPIDR_HASH_MT_SHIFT]
+	tbz	x1, #MPIDR_MT_BIT, 0f
+	lsr	x1, x1, x9
+0:
 
 	/* retrieve mpidr_hash members to compute the hash */
 	ldr	x2, [x8, #MPIDR_HASH_MASK]
