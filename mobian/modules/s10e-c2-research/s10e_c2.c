@@ -85,6 +85,8 @@ struct c2_track {
 static struct c2_track track[NCPU];
 static void __iomem *pmu, *intr, *mct, *gicd, *apm;
 static struct hrtimer mon, bomb, fast;
+static bool guard_apm;
+module_param(guard_apm, bool, 0444);
 static unsigned long no_timer[NCPU], timer_due[NCPU], rearmed[NCPU];
 
 /*
@@ -293,7 +295,8 @@ static long mon_start(void *unused)
 	hrtimer_setup(&mon, mon_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL_PINNED);
 	hrtimer_start(&mon, ms_to_ktime(100), HRTIMER_MODE_REL_PINNED);
 	hrtimer_setup(&fast, fast_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL_PINNED);
-	hrtimer_start(&fast, ms_to_ktime(2), HRTIMER_MODE_REL_PINNED);
+	if (guard_apm)		/* 500 wake-ups a second on CPU0: only when that guard is asked for */
+		hrtimer_start(&fast, ms_to_ktime(2), HRTIMER_MODE_REL_PINNED);
 	return 0;
 }
 
@@ -307,10 +310,8 @@ static long mon_start(void *unused)
  * overlooked by the power controller. CPU0 takes the request back and makes it again (INT_EN bit 3 off and on,
  * with the PMU's atomic bit writes), which raises a fresh event for the controller.
  */
-static bool guard_timer = true;
+static bool guard_timer;
 module_param(guard_timer, bool, 0644);
-static bool guard_apm = true;
-module_param(guard_apm, bool, 0644);
 
 #define MCT_L(cpu)	(mct + 0x300 + 0x100 * (cpu))
 
@@ -369,7 +370,7 @@ static enum hrtimer_restart fast_fn(struct hrtimer *t)
  * still lists it as off, and no wake-up or power-down event pending in the interrupt generator. A test of what the
  * records show: the controller stuck in one core's power-down sequence while another core's wake-up was not done.
  */
-static bool gate_on = true;
+static bool gate_on;
 module_param(gate_on, bool, 0644);
 static DEFINE_RAW_SPINLOCK(gate);
 static unsigned long gated[NCPU];
