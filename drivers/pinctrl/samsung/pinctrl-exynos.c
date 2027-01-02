@@ -759,6 +759,42 @@ out:
 	chained_irq_exit(chip, desc);
 }
 
+/*
+ * Mask and clear all interrupts of a wakeup bank before its parent interrupt is
+ * enabled. The boot loader, or the previous kernel in case of kexec, may have
+ * left one of them unmasked and pending. Nothing maps it yet, so nobody would
+ * acknowledge it, and the level-triggered parent interrupt would fire forever.
+ */
+static int exynos_eint_wkup_quiesce(struct samsung_pin_bank *bank)
+{
+	const struct exynos_irq_chip *irq_chip = bank->irq_chip;
+	unsigned long reg_mask, reg_pend;
+	u32 pins = GENMASK(bank->nr_pins - 1, 0);
+	int ret;
+
+	if (bank->eint_mask_offset)
+		reg_mask = bank->pctl_offset + bank->eint_mask_offset;
+	else
+		reg_mask = irq_chip->eint_mask + bank->eint_offset;
+
+	if (bank->eint_pend_offset)
+		reg_pend = bank->pctl_offset + bank->eint_pend_offset;
+	else
+		reg_pend = irq_chip->eint_pend + bank->eint_offset;
+
+	ret = clk_enable(bank->drvdata->pclk);
+	if (ret)
+		return ret;
+
+	writel(readl(bank->eint_base + reg_mask) | pins,
+	       bank->eint_base + reg_mask);
+	writel(pins, bank->eint_base + reg_pend);
+
+	clk_disable(bank->drvdata->pclk);
+
+	return 0;
+}
+
 static int eint_num;
 /*
  * exynos_eint_wkup_init() - setup handling of external wakeup interrupts.
@@ -775,7 +811,7 @@ __init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
 	const struct exynos_irq_chip *irq_chip;
 	unsigned int muxed_banks = 0;
 	unsigned int i;
-	int idx, irq;
+	int idx, irq, ret;
 
 	for_each_child_of_node(dev->of_node, np) {
 		const struct of_device_id *match;
@@ -807,6 +843,12 @@ __init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
 			dev_err(dev, "wkup irq domain add failed\n");
 			return -ENXIO;
 		}
+
+		ret = exynos_eint_wkup_quiesce(bank);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "unable to quiesce bank %s\n",
+					     bank->name);
 
 		bank->eint_num = eint_num;
 		eint_num = eint_num + bank->nr_pins;
