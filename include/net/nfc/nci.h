@@ -266,6 +266,11 @@ struct nci_core_conn_create_cmd {
 #define NCI_OP_CORE_CONN_CLOSE_CMD	nci_opcode_pack(NCI_GID_CORE, 0x05)
 
 #define NCI_OP_RF_DISCOVER_MAP_CMD	nci_opcode_pack(NCI_GID_RF_MGMT, 0x00)
+
+#define NCI_OP_RF_SET_ROUTING_CMD	nci_opcode_pack(NCI_GID_RF_MGMT, 0x01)
+#define NCI_OP_RF_GET_ROUTING_CMD	nci_opcode_pack(NCI_GID_RF_MGMT, 0x02)
+#define NCI_OP_RF_SET_ROUTING_RSP	nci_opcode_pack(NCI_GID_RF_MGMT, 0x01)
+#define NCI_OP_RF_GET_ROUTING_RSP	nci_opcode_pack(NCI_GID_RF_MGMT, 0x02)
 struct disc_map_config {
 	__u8	rf_protocol;
 	__u8	mode;

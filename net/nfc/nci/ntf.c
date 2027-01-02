@@ -23,6 +23,7 @@
 #include "../nfc.h"
 #include <net/nfc/nci.h>
 #include <net/nfc/nci_core.h>
+#include "hce.h"
 #include <linux/nfc.h>
 
 /* Handle NCI Notification packets */
@@ -559,6 +560,12 @@ static int nci_extract_activation_params_iso_dep(struct nci_dev *ndev,
 		}
 		break;
 
+	case NCI_NFC_A_PASSIVE_LISTEN_MODE:
+	case NCI_NFC_B_PASSIVE_LISTEN_MODE:
+		/* Host listen-mode ISO-DEP activation parameters (RATS/ATTR)
+		 * are optional and not needed for HCE. */
+		break;
+
 	default:
 		pr_err("unsupported activation_rf_tech_and_mode 0x%x\n",
 		       ntf->activation_rf_tech_and_mode);
@@ -906,6 +913,10 @@ listen:
 					       ndev->remote_gb_len);
 			if (err != NCI_STATUS_OK)
 				pr_err("error when signaling tm activation\n");
+		} else if (err == NCI_STATUS_OK &&
+			   ntf.rf_protocol == NCI_RF_PROTOCOL_ISO_DEP) {
+			hce_activated(ndev, ntf.rf_protocol, ntf.rf_interface,
+					      ntf.activation_rf_tech_and_mode);
 		}
 	}
 
@@ -928,6 +939,8 @@ static int nci_rf_deactivate_ntf_packet(struct nci_dev *ndev,
 	conn_info = ndev->rf_conn_info;
 	if (!conn_info)
 		return 0;
+
+	hce_deactivated(ndev);
 
 	/* drop tx data queue */
 	skb_queue_purge(&ndev->tx_q);

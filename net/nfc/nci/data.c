@@ -20,6 +20,7 @@
 #include "../nfc.h"
 #include <net/nfc/nci.h>
 #include <net/nfc/nci_core.h>
+#include "hce.h"
 #include <linux/nfc.h>
 
 /* Complete data exchange transaction and forward skb to nfc core */
@@ -257,6 +258,9 @@ static void nci_add_rx_data_frag(struct nci_dev *ndev,
 	}
 
 exit:
+	if (hce_handle_data(ndev, skb, conn_id, err))
+		return;
+
 	if (ndev->nfc_dev->rf_mode == NFC_RF_TARGET) {
 		/* Data received in Target mode, forward to nfc core */
 		err = nfc_tm_data_received(ndev->nfc_dev, skb);
