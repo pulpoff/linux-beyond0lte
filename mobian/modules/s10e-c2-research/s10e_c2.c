@@ -20,6 +20,7 @@
 #include <linux/kprobes.h>
 #include <linux/module.h>
 #include <linux/percpu.h>
+#include <linux/psci.h>
 #include <linux/workqueue.h>
 
 #define NCPU	8
@@ -83,7 +84,7 @@ struct c2_track {
 	u32 told;
 };
 static struct c2_track track[NCPU];
-static void __iomem *pmu, *intr, *mct, *gicd, *apm;
+static void __iomem *pmu, *intr, *mct, *gicd, *apm, *cl2sys;
 static struct hrtimer mon, bomb, fast;
 static bool guard_apm;
 module_param(guard_apm, bool, 0444);
@@ -404,10 +405,156 @@ static bool controller_busy(int self)
 	return false;
 }
 
+/*
+ * The levels above C2, as Samsung's exynos-cpupm and flexpmu tables have them; for trying, each behind "deeper".
+ *
+ * Cluster power-down (CPD): the last core of a power cluster (CPUs 0 to 5, or 6 and 7) goes down while all its
+ * siblings are down and every one of them has at least deep_us left until its own timer. It says so with the hint
+ * CPD in its CPU_INFORM and the cluster level in the PSCI state (0x01000000); the firmware takes the cluster down
+ * with it. Whichever core of the cluster is back first does what stock does for the cluster on the way up.
+ *
+ * System idle (SICD): the same, for the last core of all, a core of the first cluster: hint SICD, wake-up masks as
+ * stock's device tree has them, CP_INT_EN bit 6, the idle-IP masks (which nothing on mainline keeps, so all are
+ * masked: only try this with the phone at rest), PSCI state id 1. The power controller counts its system idles
+ * itself (apcntSI, mifcntSI in its status words): that count going up is the proof that one happened.
+ *
+ * deeper: 0 none, 1 CPD for the big cluster, 2 CPD for both, 3 SICD as well.
+ */
+static int deeper;
+module_param(deeper, int, 0644);
+static uint deep_us = 10000;
+module_param(deep_us, uint, 0644);
+
+enum { DEEP_CPD = 1, DEEP_SICD = 2 };
+static int (*arch_cpu_suspend)(unsigned long arg, int (*fn)(unsigned long));
+static struct psci_operations *kpsci;
+static unsigned long resume_pa;
+static bool cluster_down[2], sicd_down;
+static u32 sicd_saved[7];
+static unsigned long n_cpd[2], n_cpd_early[2], n_sicd, n_sicd_early;
+
+#define HINT_CPD	2
+#define HINT_SICD	3
+#define PSCI_CLUSTER	0x01000000
+#define PSCI_SYS_IDLE	0x00000001
+
+static int deep_finisher(unsigned long state)
+{
+	return kpsci->cpu_suspend(state, resume_pa);
+}
+
+/* how long until this core's own timer, its wake-up in C2: the MCT interrupt counter, 13 counts a microsecond */
+static u64 timer_left_us(int cpu)
+{
+	if (readl_relaxed(MCT_L(cpu) + 0x30) & 1)
+		return 0;			/* it has fired */
+	if (!(readl_relaxed(MCT_L(cpu) + 0x20) & 3))
+		return U64_MAX;			/* no timer: it sleeps until something else wakes it */
+	return div_u64(readl_relaxed(MCT_L(cpu) + 0x0c), 13);
+}
+
+/* all other cores of first..last are down, stay down long enough, and no wake-up is asked for any of them */
+static bool all_down(int self, int first, int last)
+{
+	int c;
+
+	for (c = first; c <= last; c++) {
+		if (c == self)
+			continue;
+		if (!cpu_online(c))
+			continue;		/* a core taken offline is off */
+		if (!mine[c] || READ_ONCE(track[c].phase) != 2)
+			return false;
+		if (readl_relaxed(pmu + cpu_base[c] + 4) & 1)
+			return false;
+		if (readl_relaxed(intr + 0x108) & (BIT(c) | BIT(c + 8)))
+			return false;
+		if (timer_left_us(c) < deep_us)
+			return false;
+	}
+	return true;
+}
+
+/* called with gate held, on the core that is about to ask for its power-down */
+static int deep_mode(int cpu)
+{
+	int cl = cpu >= 6, mode = 0;
+
+	if (!deeper || timer_left_us(cpu) < deep_us)
+		return 0;
+	if (cl ? !all_down(cpu, 6, 7) : (deeper < 2 || !all_down(cpu, 0, 5)))
+		return 0;
+	mode = DEEP_CPD;
+	if (deeper >= 3 && !cl && all_down(cpu, 6, 7) && !sicd_down)
+		mode |= DEEP_SICD;
+	return mode;
+}
+
+static void deep_prepare(int cpu, int mode)
+{
+	int i;
+
+	if (mode & DEEP_SICD) {
+		sicd_saved[0] = readl_relaxed(pmu + 0x3944);
+		sicd_saved[1] = readl_relaxed(pmu + 0x3964);
+		sicd_saved[2] = readl_relaxed(pmu + 0x3044);
+		for (i = 0; i < 4; i++) {
+			sicd_saved[3 + i] = readl_relaxed(pmu + 0x3f0 + 4 * i);
+			writel_relaxed(~0u, pmu + 0x3f0 + 4 * i);
+		}
+		writel_relaxed(0x7ff81fff, pmu + 0x3944);
+		writel_relaxed(0, pmu + 0x3964);
+		writel_relaxed(HINT_SICD, pmu + 0x860 + 4 * cpu);
+		writel_relaxed(6, pmu + (0x3044 | 0xc000));
+		sicd_down = true;
+		n_sicd++;
+	} else {
+		writel_relaxed(HINT_CPD, pmu + 0x860 + 4 * cpu);
+	}
+	cluster_down[cpu >= 6] = true;
+	n_cpd[cpu >= 6]++;
+}
+
+static void clear_pend(u32 grp, u32 mask)
+{
+	writel_relaxed(readl_relaxed(intr + grp * 0x100 + 8) & mask, intr + grp * 0x100 + 0xc);
+}
+
+/* called with gate held by every core that comes back: the first one back undoes what is still standing */
+static void deep_undo(int cpu, int mode, bool early)
+{
+	int i, cl = cpu >= 6;
+
+	if (sicd_down) {
+		if (!(sicd_saved[2] & BIT(6)))
+			writel_relaxed(6, pmu + (0x3044 | 0x8000));
+		writel_relaxed(sicd_saved[0], pmu + 0x3944);
+		writel_relaxed(sicd_saved[1], pmu + 0x3964);
+		clear_pend(26, BIT(6));
+		clear_pend(27, ~0u);
+		clear_pend(31, ~0u);
+		if (early && (mode & DEEP_SICD)) {
+			writel_relaxed(readl_relaxed(pmu + 0x3a10) & ~BIT(14), pmu + 0x3a10);
+			clear_pend(4, BIT(0));
+			n_sicd_early++;
+		}
+		for (i = 0; i < 4; i++)
+			writel_relaxed(sicd_saved[3 + i], pmu + 0x3f0 + 4 * i);
+		sicd_down = false;
+	}
+	if (cluster_down[cl]) {
+		if (cl)		/* stock's cluster2_on: the bus components' dynamic clock gating of CPUCL2 */
+			writel_relaxed(~0u, cl2sys + 0x104);
+		cluster_down[cl] = false;
+		if (early && (mode & DEEP_CPD))
+			n_cpd_early[cl]++;
+	}
+}
+
 static __cpuidle int c2_enter(struct cpuidle_device *dev, struct cpuidle_driver *d, int idx)
 {
 	struct c2_track *k = &track[dev->cpu];
-	int ret;
+	int ret, mode = 0;
 
 	{
 		u32 tcon = readl_relaxed(MCT_L(dev->cpu) + 0x20);
@@ -445,9 +592,25 @@ static __cpuidle int c2_enter(struct cpuidle_device *dev, struct cpuidle_driver 
 	}
 	if (__this_cpu_inc_return(c2_count.tries) <= talk)
 		pr_crit("s10e_c2: cpu%d down (try %lu)\n", dev->cpu, __this_cpu_read(c2_count.tries));
+	if (READ_ONCE(deeper)) {
+		raw_spin_lock(&gate);
+		mode = deep_mode(dev->cpu);
+		if (mode)
+			deep_prepare(dev->cpu, mode);
+		raw_spin_unlock(&gate);
+	}
 	WRITE_ONCE(k->t_in, local_clock());
 	WRITE_ONCE(k->phase, 2);
-	ret = suspend_enter(psci_state);
+	if (mode)
+		ret = arch_cpu_suspend(((mode & DEEP_CPD) ? PSCI_CLUSTER : 0) | ((mode & DEEP_SICD) ? PSCI_SYS_IDLE : 0),
+				       deep_finisher);
+	else
+		ret = suspend_enter(psci_state);
+	if (READ_ONCE(deeper)) {
+		raw_spin_lock(&gate);
+		deep_undo(dev->cpu, mode, ret != 0);
+		raw_spin_unlock(&gate);
+	}
 	{
 		u32 iface = readl_relaxed(gicd + 0x800) & 0xff;
 		u64 mpidr = read_cpuid_mpidr() & MPIDR_HWID_BITMASK;
@@ -496,6 +659,10 @@ static int count_get(char *buf, const struct kernel_param *kp)
 				   cpu < NCPU ? gated[cpu] : 0);
 	}
 	n += sysfs_emit_at(buf, n, "ipis sent %lu, held back by max_down %lu, down now %d\n", bombs, limited, atomic_read(&down_now));
+	n += sysfs_emit_at(buf, n, "deeper %d: cluster 0-5 down %lu (early %lu), big cluster down %lu (early %lu), system idle %lu (early %lu); the controller counts: AP system idles %u, MIF system idles %u, MIF held by %02x\n",
+			   deeper, n_cpd[0], n_cpd_early[0], n_cpd[1], n_cpd_early[1], n_sicd, n_sicd_early,
+			   apm ? readl_relaxed(apm + 0xc00 + 0x18c) : 0, apm ? readl_relaxed(apm + 0xc00 + 0x19c) : 0,
+			   apm ? (readl_relaxed(apm + 0xc00 + 0xac) >> 16) & 0xff : 0);
 	n += sysfs_emit_at(buf, n, "came back as the wrong core: %lu %lu %lu %lu %lu %lu %lu %lu\n", swapped[0], swapped[1], swapped[2], swapped[3], swapped[4], swapped[5], swapped[6], swapped[7]);
 	n += sysfs_emit_at(buf, n, "timers stopped by another core: %lu %lu %lu %lu %lu %lu %lu %lu\n", stolen[0], stolen[1], stolen[2], stolen[3], stolen[4], stolen[5], stolen[6], stolen[7]);
 	return n;
@@ -650,12 +817,19 @@ static int __init c2_init(void)
 	suspend_enter = (void *)lookup("psci_cpu_suspend_enter");
 	if (!suspend_enter)
 		return -ENOENT;
+	arch_cpu_suspend = (void *)lookup("cpu_suspend");
+	kpsci = (void *)lookup("psci_ops");
+	resume_pa = lookup("cpu_resume");
+	if (!arch_cpu_suspend || !kpsci || !resume_pa)
+		return -ENOENT;
+	resume_pa = __pa_symbol(resume_pa);
 	pmu = ioremap(0x15860000, 0x10000);	/* with the atomic set and clear aliases at 0xc000 and 0x8000 */
-	intr = ioremap(0x15870000, 0x1000);
+	intr = ioremap(0x15870000, 0x2000);	/* groups 26, 27 and 31 lie past the first page */
+	cl2sys = ioremap(0x1d100000, 0x1000);
 	mct = ioremap(0x10040000, 0x1000);
 	gicd = ioremap(0x10101000, 0x1000);
 	apm = ioremap(0x0204b000, 0x1000);	/* the power controller's own status words (flexpmu-dbg at 0xc00) */
-	if (!pmu || !intr || !mct || !gicd || !apm)
+	if (!pmu || !intr || !mct || !gicd || !apm || !cl2sys)
 		return -ENOMEM;
 	for (cpu = 0; cpu < NCPU; cpu++)
 		INIT_CSD(&kick_csd[cpu], kick_fn, NULL);
