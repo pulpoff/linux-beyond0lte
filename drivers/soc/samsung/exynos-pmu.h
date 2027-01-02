@@ -84,6 +84,8 @@ struct exynos_pmu_data {
 	const struct exynos_pmu_conf *pmu_config_extra;
 	bool pmu_secure;
 	bool pmu_cpuhp;
+	/* the device tree may come with the CPU idle states disabled: switch them on */
+	bool pmu_idle_states;
 
 	void (*pmu_init)(void);
 	void (*powerdown_conf)(enum sys_powerdown);

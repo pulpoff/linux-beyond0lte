@@ -17,6 +17,12 @@ struct mpidr_hash {
 	u64	mask;
 	u32	shift_aff[4];
 	u32	bits;
+	/*
+	 * How far sleep.S brings the MPIDR_EL1 of a core with the MT bit down before
+	 * hashing it: 0, or one affinity level where the firmware's CPU numbers, which
+	 * the hash is built from, are such a core's Aff1. See smp_build_mpidr_hash().
+	 */
+	u32	mt_shift;
 };
 
 extern struct mpidr_hash mpidr_hash;
