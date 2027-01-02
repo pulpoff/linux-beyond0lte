@@ -380,6 +380,48 @@ static void destroy_cpuhp_and_cpuidle(void)
 		cpuhp_remove_state(pmu_context->cpuhp_online_state);
 }
 
+/*
+ * A device tree that comes with the boot loader and cannot follow the kernel
+ * may have its CPU idle states disabled (the Galaxy S10's U-Boot: until the
+ * resume path could tell the cores apart, a second core in C2 brought the
+ * phone down; see smp_build_mpidr_hash()). With the notifier that arms the
+ * PMU for C2 in place, and before cpuidle-psci (a device initcall) reads the
+ * states, switch them on. If this driver probes later than that, the states
+ * stay unused, which is what such a phone had before.
+ */
+static void exynos_pmu_enable_idle_states(struct device *dev)
+{
+	struct device_node *states __free(device_node) =
+		of_find_node_by_path("/cpus/idle-states");
+	struct device_node *np;
+	unsigned int n = 0;
+
+	if (!states)
+		return;
+
+	for_each_child_of_node(states, np) {
+		struct property *prop;
+
+		if (of_device_is_available(np))
+			continue;
+
+		prop = devm_kzalloc(dev, sizeof(*prop), GFP_KERNEL);
+		if (!prop) {
+			of_node_put(np);
+			return;
+		}
+		prop->name = "status";
+		prop->value = "okay";
+		prop->length = sizeof("okay");
+		if (of_update_property(np, prop))
+			dev_warn(dev, "%pOFn stays disabled\n", np);
+		else
+			n++;
+	}
+	if (n)
+		dev_info(dev, "%u CPU idle states of the device tree switched on\n", n);
+}
+
 static int setup_cpuhp_and_cpuidle(struct device *dev)
 {
 	struct device_node *intr_gen_node __free(device_node) =
@@ -478,9 +520,12 @@ static int setup_cpuhp_and_cpuidle(struct device *dev)
 		goto clean_cpuhp_states;
 
 	ret = register_reboot_notifier(&exynos_cpupm_reboot_nb);
-	if (!ret)
+	if (!ret) {
 		/* Success */
+		if (pmu_context->pmu_data->pmu_idle_states)
+			exynos_pmu_enable_idle_states(dev);
 		return ret;
+	}
 
 	cpu_pm_unregister_notifier(&exynos_cpu_pm_notifier);
 

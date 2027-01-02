@@ -154,6 +154,7 @@ static int exynos9820_cpu_pmu_online(struct exynos_pmu_context *pmu_context,
 
 const struct exynos_pmu_data exynos9820_pmu_data = {
 	.pmu_cpuhp = true,
+	.pmu_idle_states = true,
 	.cpu_pmu_offline = exynos9820_cpu_pmu_offline,
 	.cpu_pmu_online = exynos9820_cpu_pmu_online,
 };
